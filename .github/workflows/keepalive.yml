@@ -1,0 +1,26 @@
+name: Supabase 7-Day Inactivity Keep-Alive
+
+on:
+  schedule:
+    # Runs every 5 days at 00:00 UTC to keep the free Supabase project active
+    - cron: '0 0 */5 * *'
+  workflow_dispatch:
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Lightweight HEAD request to Supabase REST endpoint
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "SUPABASE_URL or SUPABASE_ANON_KEY secret is not configured."
+            exit 1
+          fi
+          curl -fsS -I \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+            "${SUPABASE_URL%/}/rest/v1/"
+          echo "Supabase keep-alive ping succeeded."

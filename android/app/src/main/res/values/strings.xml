@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">SADify</string>
+    <string name="title_activity_main">SADify</string>
+    <string name="package_name">com.sadify.app</string>
+    <string name="custom_url_scheme">com.sadify.app</string>
+</resources>
