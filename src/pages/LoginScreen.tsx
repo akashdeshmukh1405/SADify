@@ -44,6 +44,7 @@ export function LoginScreen() {
   const [resetSubmitted, setResetSubmitted] = useState(false);
 
   // Mandatory Password Change state (after logging in with Admin temporary password)
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
@@ -125,7 +126,7 @@ export function LoginScreen() {
     }
 
     setSubmitting(true);
-    const result = await completeMandatoryPasswordChange(newPassword, confirmNewPassword);
+    const result = await completeMandatoryPasswordChange(currentPassword, newPassword, confirmNewPassword);
     setSubmitting(false);
 
     if (!result.ok) {
@@ -133,6 +134,7 @@ export function LoginScreen() {
       return;
     }
 
+    setCurrentPassword('');
     setNewPassword('');
     setConfirmNewPassword('');
     replace('HomeDashboard');
@@ -177,7 +179,7 @@ export function LoginScreen() {
   // Mandatory Password Change screen (blocks app access until temporary password is replaced)
   if (user && mustChangePassword) {
     return (
-      <div className="flex min-h-full flex-col justify-center bg-[#0B0D12] px-5 py-8 pb-safe">
+      <div className="flex min-h-full flex-col justify-center bg-bg-primary px-5 py-8 pb-safe">
         <div className="mx-auto w-full max-w-sm">
           <div className="mb-6 flex flex-col items-center text-center">
             <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-400/30 bg-bg-elevated text-amber-300 shadow-glow">
@@ -194,6 +196,20 @@ export function LoginScreen() {
 
           <div className="rounded-3xl border border-white/5 bg-bg-elevated p-5 shadow-xl">
             <form onSubmit={(e) => void handleMandatoryPasswordSubmit(e)} className="space-y-4">
+              <div>
+                <label htmlFor="sadify-current-password" className="mb-1.5 block text-xs font-medium text-text-muted">
+                  Current temporary password
+                </label>
+                <input
+                  id="sadify-current-password"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="min-h-[46px] w-full rounded-xl border border-white/10 bg-bg-primary px-3.5 text-sm text-text-primary"
+                />
+              </div>
               <div>
                 <label
                   htmlFor="sadify-mandatory-new-password"
@@ -286,7 +302,7 @@ export function LoginScreen() {
   }
 
   return (
-    <div className="flex min-h-full flex-col justify-center bg-[#0B0D12] px-5 py-8 pb-safe">
+    <div className="flex min-h-full flex-col justify-center bg-bg-primary px-5 py-8 pb-safe">
       <div className="mx-auto w-full max-w-sm">
         {/* Brand Header */}
         <div className="mb-6 flex flex-col items-center text-center">
@@ -299,7 +315,7 @@ export function LoginScreen() {
               <rect x="46" y="24" width="5" height="16" rx="2.5" fill="#6366F1" />
             </svg>
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-text-primary">Welcome to SADify</h1>
+          <h1 className="text-3xl font-extrabold tracking-tight md:text-5xl text-text-primary">Welcome to SADify</h1>
           <p className="mt-1 text-xs text-text-muted">Your Music. Your People. Your Vibe.</p>
         </div>
 

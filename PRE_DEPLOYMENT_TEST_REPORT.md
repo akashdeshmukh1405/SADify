@@ -76,14 +76,16 @@
 
 | Check | Command | Result | Notes |
 | :--- | :--- | :--- | :--- |
-| TypeScript App Check | `npx tsc --noEmit -p tsconfig.app.json` | **PASS** (`exit 0`) | 0 errors after final edit |
+| Dependency Security Audit | `npm audit` | **PASS** (`exit 0`) | `found 0 vulnerabilities` |
+| TypeScript App Check | `npx tsc --noEmit -p tsconfig.app.json` | **PASS** (`exit 0`) | 0 errors |
 | TypeScript Node Check | `npx tsc --noEmit -p tsconfig.node.json` | **PASS** (`exit 0`) | Covers updated [vite.config.ts](file:///d:/Sadify/vite.config.ts) |
-| Production Bundle Build | `npm run build` (`tsc -b && vite build`) | **PASS** (`exit 0`, `2.23s`) | Generated `dist/` + stamped `dist/sw.js` |
-| Capacitor Android Sync | `npx cap sync android` | **PASS** (`exit 0`, `0.094s`) | Synced updated `dist/` to Android `assets/public` |
+| Production Bundle Build | `npm run build` (`tsc -b && vite build`) | **PASS** (`exit 0`, `3.09s`) | Generated `dist/` (`dist/assets/index-BrBQw1kr.js` 434.03 kB) + stamped `dist/sw.js` |
+| Capacitor Android Sync | `npx cap sync android` | **PASS** (`exit 0`, `0.239s`) | Synced updated `dist/` & `@capacitor/app@9.0.2` to Android `assets/public` |
 | Live Anon Security Audit | `node scripts/verify_security_and_limits.mjs` | **PASS (Test 1) / SKIPPED (Tests 2–5)** | Unauthenticated table reads leaked `0` rows; `get-stream-url` returned `HTTP 401`. Tests 2–5 skipped (no `TEST_*` creds in `.env`) |
 | Single-File Lint | `.\node_modules\.bin\oxlint.cmd --threads=1 src/main.tsx` | **PASS** (`11ms`) | `0 warnings, 0 errors` |
 | Full-Directory Lint | `npm run lint` / `oxlint src/` | **BLOCKED / NOT COMPLETED** | Hung indefinitely when scanning multi-file `src/` in this Windows shell sandbox |
-| Android APK Build | `./gradlew assembleDebug` / `assembleRelease` | **NOT TESTED** | Android SDK (`ANDROID_HOME`) and `android/keystore.properties` absent on host |
+| Android Debug APK Build | `cd android && .\gradlew.bat assembleDebug` | **NOT COMPLETED / BLOCKED ON HOST** | Wrapper timed out fetching `gradle-9.8.2-all.zip` (`SocketTimeoutException: Read timed out`) and Android SDK (`ANDROID_HOME`) + `adb` are absent on this host |
+| Android Release APK Build | `cd android && .\gradlew.bat assembleRelease` | **NOT TESTED** | Android SDK (`ANDROID_HOME`) and `android/keystore.properties` absent on host |
 
 ---
 
@@ -116,7 +118,7 @@ Ran against production bundle `http://localhost:4173/` (`dist/`) with CDP `Netwo
 
 ### B2. "Add to Playlist" & Offline Playlist Synchronization Verification (Admin + Normal User)
 
-Ran against built production bundle `http://localhost:4173/` (`dist/`) for both **Admin** (`deshmukhakash137@gmail.com`) and **Normal User** (`member@sadify.app`) accounts with stateful owner-isolated RLS simulation via CDP `Fetch.enable` and real browser offline/reconnect transitions: **14 passed, 0 failed** (`8` Admin checks + `6` Member checks).
+Ran against built production bundle `http://localhost:4173/` (`dist/`) for both **Admin** and **Normal User** accounts with stateful owner-isolated RLS simulation via CDP `Fetch.enable` and real browser offline/reconnect transitions: **14 passed, 0 failed** (`8` Admin checks + `6` Member checks).
 
 - **Implementation Files Added / Updated:**
   - [src/lib/playlistOfflineQueue.ts](file:///d:/Sadify/src/lib/playlistOfflineQueue.ts) — Persistent per-user offline playlist snapshot & mutation queue (`create`, `rename`, `delete`, `addSongs`, `removeSong`, `reorder`) with `flushInFlightByUser` singleton lock preventing duplicate playlist creation on reconnect.
@@ -137,6 +139,30 @@ Ran against built production bundle `http://localhost:4173/` (`dist/`) for both 
 
 ---
 
+### B3. Native Android Download Architecture & Batch UI Verification (`4/4` Simulated Bridge + Web CORS Guard)
+
+Ran against `http://localhost:4173/` (`dist/`) after upgrading the native Android offline engine (`SadifyOfflineDatabase.kt`, `SadifyDownloadService.kt`, `SadifyAudioPlugin.kt`, `AndroidManifest.xml`, `offlineStorage.ts`, `DownloadContext.tsx`, `nativeAudioBridge.ts`, `DownloadsScreen.tsx`, `AllSongsScreen.tsx`, `R2_SETUP.md`):
+
+1. **Browser R2 CORS Failure Guard (`PASS`):** Simulated missing `Access-Control-Allow-Origin` on Cloudflare R2; confirmed browser surfaces explicit CORS/R2 diagnostic error and stores `0` records/blobs in IndexedDB (synthetic sine-wave fallback removed from production).
+2. **AllSongs Multi-Select Batch Download + DownloadsScreen Queue & Retry (`PASS`):** Clicked `Select`, picked 3 tracks, triggered `Download Selected (3)`, verified Downloads Queue panel, simulated server error on Track 3, clicked `Retry`, and confirmed clean completion.
+3. **Simulated Native Android SQLite + Foreground Service Bridge (`PASS`):** Mocked `window.androidBridge` + `Capacitor.PluginHeaders` (`SadifyAudio`); confirmed `Private Android App Storage` banner, `0` IndexedDB rows, `null` legacy `sadify_offline_tracks_v2` `localStorage` entry, and automatic `get-stream-url` refresh retry (`song2AutoRefreshRetries: 2`) on `needsUrlRefresh: true`.
+4. **Simulated Native Android Offline Reload, `file://` Playback & Sound Studio Native DSP (`PASS`):** Reloaded under simulated Airplane Mode (`navigator.onLine === false` + external HTTPS blocked), started offline track via `SadifyAudio.loadAndPlay` (`file:///data/user/0/com.sadify.app/files/sadify_offline/...`), pushed `Lo-Fi Chill` config via `SadifyAudio.setSoundStudioConfig`, and recorded `0` `get-stream-url` or non-auth external calls.
+
+---
+
+### B4. Root Cause of Mobile Browser Download Failure (`https://sadify.vercel.app`) & Native Android System Architecture
+
+1. **Mobile Browser Download Failure Root Cause:**
+   - [R2_SETUP.md](file:///d:/Sadify/R2_SETUP.md) omitted `"https://sadify.vercel.app"` from `AllowedOrigins` and omitted `"Range"` / `"Accept-Ranges"` from CORS headers, causing browser `fetch(presignedR2Url)` calls on `https://sadify.vercel.app` to fail immediately with CORS errors (`TypeError: Failed to fetch`), alongside mobile browser IndexedDB/Blob quota eviction limits.
+   - Furthermore, [DownloadContext.tsx](file:///d:/Sadify/src/context/DownloadContext.tsx) previously fell back to a synthesized sine-wave WAV URL in production whenever `resolvedUrl` was empty. That fallback is now strictly restricted to `!isSupabaseConfigured && import.meta.env.DEV`.
+2. **Native Android Offline Download & Playback Architecture:**
+   - **Browser vs. Native Separation:** Browser/PWA builds continue using IndexedDB (`sadify_offline_db`) via [offlineStorage.ts](file:///d:/Sadify/src/lib/offlineStorage.ts); native Android builds (`Capacitor.isNativePlatform()`) route exclusively through `SadifyAudio` Kotlin plugins without touching IndexedDB or `localStorage`.
+   - **Persistent SQLite Index ([SadifyOfflineDatabase.kt](file:///d:/Sadify/android/app/src/main/java/com/sadify/app/audio/SadifyOfflineDatabase.kt)):** Stores per-user track metadata, file paths (`filesDir/sadify_offline/<userId>/<songId>.<ext>`), content hash, expected/actual byte sizes, and queue/download status in `sadify_offline_store.db`. Verifies intact non-empty files on load, detects duplicate `song_id` / `file_hash` tracks, and recovers interrupted downloads on service startup.
+   - **Background Foreground Service ([SadifyDownloadService.kt](file:///d:/Sadify/android/app/src/main/java/com/sadify/app/audio/SadifyDownloadService.kt)):** Declared in [AndroidManifest.xml](file:///d:/Sadify/android/app/src/main/AndroidManifest.xml) with `FOREGROUND_SERVICE_DATA_SYNC`. Manages a persistent FIFO queue independent of WebView lifecycle, posts progress notifications, performs `StatFs` storage prechecks (25 MB safety margin), supports HTTP `Range` `.part` resume (`HTTP 206`), signals `needsUrlRefresh: true` on `HTTP 401`/`403` for silent signed-URL renewal, rejects HTML error payloads & mismatched sizes, and atomically commits `.part` -> final audio + optional cover image.
+   - **Local-First Offline Media3 Playback ([nativeAudioBridge.ts](file:///d:/Sadify/src/lib/nativeAudioBridge.ts), [PlaybackService.kt](file:///d:/Sadify/android/app/src/main/java/com/sadify/app/audio/PlaybackService.kt)):** `resolveAndPatchTrack`, `handleNativeError`, and `retryCurrentTrack` resolve private local `file://` URIs before any remote `get-stream-url` call, while `PlaybackService.kt` routes local/online audio through `SadifySoundStudioProcessor` (10-band EQ, Vibe Modes, Lo-Fi, 8D, Reverb) and buffers offline listening buckets monotonically for reconnect sync.
+
+---
+
 ### C. Policy Note: 15-User vs 100-User Cap
 
 - Section 4 of the audit checklist references a 15-user limit, whereas migration [003_100_users_and_otp.sql](file:///d:/Sadify/supabase/migrations/003_100_users_and_otp.sql), [src/data/mockData.ts](file:///d:/Sadify/src/data/mockData.ts) (`MAX_AUTHORIZED_USERS = 100`), and [supabase/functions/manage-users/index.ts](file:///d:/Sadify/supabase/functions/manage-users/index.ts) enforce **100 approved users**. No limit change was made; confirm this matches your intended quota before deployment.
@@ -148,14 +174,27 @@ Ran against built production bundle `http://localhost:4173/` (`dist/`) for both 
 Before releasing to all members and shipping an Android APK, perform these manual checks outside this sandbox:
 
 1. **Full Local Lint Run:** Run `npm run lint` (`oxlint`) cleanly in your local PowerShell/CMD terminal to confirm zero warnings/errors across the full tree.
-2. **Live Authenticated RLS & Quota Suite:** Populate temporary `TEST_ADMIN_EMAIL`, `TEST_ADMIN_PASSWORD`, `TEST_USER_EMAIL`, and `TEST_USER_PASSWORD` in `.env` (or environment), run `node scripts/verify_security_and_limits.mjs`, and verify Tests 2–5 pass against your live Supabase + R2 deployment.
-3. **Android Release Build & Physical Android Device Tests:**
-   - Install Android SDK (`ANDROID_HOME`) and configure `android/keystore.properties` (never commit keystores).
-   - Build & install APK (`cd android && ./gradlew assembleRelease`), then test on a real Android phone:
-     - Download 2+ tracks while online, turn on **Airplane Mode**, force-close the app from Recent Apps, reopen offline, and verify private storage tracks (`filesDir/sadify_offline/<userId>/`) play cleanly.
-     - Lock screen, press hardware power button, switch apps, verify notification media controls & lock-screen metadata.
-     - Connect/disconnect Bluetooth headphones (`ACTION_AUDIO_BECOMING_NOISY` pause check) and test incoming phone call audio-focus pause/resume.
-     - Verify `SadifySoundStudioProcessor` EQ / presets / Vibe Modes / Lo-Fi during lock-screen background playback.
-     - Turn Wi-Fi back on and verify native Media3 offline listening minutes sync cleanly to Admin `Live User Analytics` without duplicates.
-4. **iOS / iPad Safari PWA Test:** Install to Home Screen on iPhone/iPad, verify offline shell reload (`sw.js`), Web Audio Sound Studio playback, and Safari IndexedDB persistence.
-5. **High-Volume Scale Sanity Check:** Confirm R2 CORS headers allow your production Vercel origin (`GET`/`HEAD`/`PUT`), verify `supabase/migrations/001`–`011` and Edge Functions (`get-stream-url`, `get-upload-url`, `delete-r2-objects`, `manage-users`) are deployed on Supabase, and monitor initial bulk uploads toward your 5,000-song / 9.8 GB budget.
+2. **Apply Updated Cloudflare R2 CORS Policy:** Apply the updated JSON in [R2_SETUP.md](file:///d:/Sadify/R2_SETUP.md) (including `"https://sadify.vercel.app"` and `"Range"` headers) in the Cloudflare Dashboard -> R2 Bucket Settings so mobile & desktop browsers can fetch signed audio directly.
+3. **Live Authenticated RLS & Quota Suite:** Populate temporary `TEST_ADMIN_EMAIL`, `TEST_ADMIN_PASSWORD`, `TEST_USER_EMAIL`, and `TEST_USER_PASSWORD` in `.env` (or environment), run `node scripts/verify_security_and_limits.mjs`, and verify Tests 2–5 pass against your live Supabase + R2 deployment.
+4. **Android APK Build (`NOT TESTED` Here) & 17-Point Physical Device Verification Matrix (ALL `NOT TESTED`):**
+   - Install Android Studio / Android SDK (`ANDROID_HOME`), add `android/local.properties`, and optionally configure `android/keystore.properties` (never commit keystores).
+   - Build APK locally: `cd android && .\gradlew.bat assembleDebug` (expected output: `android/app/build/outputs/apk/debug/app-debug.apk`) or `.\gradlew.bat assembleRelease`, then install on a real Android phone (`adb install -r android/app/build/outputs/apk/debug/app-debug.apk`) and verify all 17 scenarios (`NOT TESTED` until executed on physical hardware):
+     1. Install debug/release APK cleanly on Android device.
+     2. Sign in online, verify Home/All Songs catalogue loads via Supabase + signed R2 URLs.
+     3. Download 10+ songs via individual buttons & multi-select batch download; verify real `0%` -> `100%` progress & background Foreground Service notification while screen is locked or app is backgrounded.
+     4. Interrupt Wi-Fi mid-download, reconnect, and verify `.part` HTTP Range resume finishes cleanly without corrupting the file or leaving 0-byte stubs.
+     5. Verify duplicate download prevention (`Already Downloaded` badge & zero duplicate SQLite/disk files).
+     6. Verify Downloads Screen displays `Private Android App Storage` usage and clean empty/queue/completed states.
+     7. Enable full **Airplane Mode** (Wi-Fi + mobile data OFF), verify Offline Indicator Banner appears immediately.
+     8. Force-close SADify from Android Recent Apps while in Airplane Mode, reopen offline, and confirm bounded 7-day offline session + `sadify_offline_store.db` tracks & offline playlists load intact.
+     9. Play downloaded songs + offline playlists while in Airplane Mode; verify seek, pause, resume, next/previous, shuffle, and repeat (`off` / `one` / `all`) with zero network dependency.
+     10. Lock phone screen, press physical hardware power button, switch apps; verify Android Media3 notification controls, artwork, and unbroken background playback.
+     11. Test incoming phone call audio-focus pause/duck & resume, plus Bluetooth/wired headset disconnect (`ACTION_AUDIO_BECOMING_NOISY` auto-pause).
+     12. Adjust Equalizer presets, Vibe Modes, and Lo-Fi settings inside Sound Studio while offline and locked; verify real-time `SadifySoundStudioProcessor` DSP audio effect changes without restarting playback.
+     13. Check Device Gallery / Files / Music apps to confirm private `filesDir/sadify_offline/` audio files are NOT exposed publicly.
+     14. Delete downloaded songs in DownloadsScreen and verify storage freed cleanly from both disk and SQLite.
+     15. Test low-storage precheck & failed-download Retry/Dismiss UI paths.
+     16. Re-enable Wi-Fi/mobile data, trigger pull/online reconnect, and confirm queued offline listening analytics (`offline_listening_seconds`) + offline playlist mutations sync cleanly to Admin `Live User Analytics` without duplicates.
+     17. Reboot the Android device while still offline, open SADify offline, and confirm downloaded songs still play offline from persistent app storage.
+5. **iOS / iPad Safari PWA Test (`NOT TESTED`):** Install to Home Screen on iPhone/iPad, verify offline shell reload (`sw.js`), Web Audio Sound Studio playback, and Safari IndexedDB persistence.
+6. **High-Volume Scale Sanity Check (`NOT TESTED`):** Verify `supabase/migrations/001`–`011` and Edge Functions (`get-stream-url`, `get-upload-url`, `delete-r2-objects`, `manage-users`) are deployed on Supabase, and monitor initial bulk uploads toward your 5,000-song / 9.8 GB budget.

@@ -21,7 +21,7 @@ import {
   createPlaylistInDb,
   createSongRequestInDb,
   deletePlaylistInDb,
-  deleteSongInDb,
+  deleteSongsInDb,
   fetchAuthorizedUsers,
   fetchFavorites,
   fetchPasswordResetRequests,
@@ -58,7 +58,8 @@ import {
   toggleDevUserActive,
 } from '../lib/devAuthStore';
 import { listUserDownloads } from '../lib/offlineStorage';
-import { deleteTrackFromStorage } from '../lib/storageService';
+import { deleteCatalogueMedia } from '../lib/storageService';
+import { canDeleteCatalogue, runCatalogueDeletion, type CatalogueDeletionItem } from '../lib/catalogueDeletion';
 import { resolveCoverUrlsBatch } from '../lib/streamResolver';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { clearUrlCache } from '../lib/urlCache';
@@ -92,12 +93,12 @@ export interface LibraryContextValue {
   addSongs: (newSongs: Omit<Song, 'id' | 'created_at'>[]) => Song[];
   updateSong: (
     songId: string,
-    updates: Partial<Pick<Song, 'title' | 'artist' | 'album' | 'language' | 'genre'>>
+    updates: Partial<Pick<Song, 'title' | 'artist' | 'album' | 'language' | 'genre' | 'import_metadata'>>
   ) => Promise<void>;
-  deleteSong: (
-    songId: string,
-    keysHint?: { audio_r2_key: string; cover_r2_key: string | null }
-  ) => Promise<void>;
+  deleteCatalogueSongs: (
+    items: CatalogueDeletionItem[],
+    progress: (result: { succeeded: number; failed: number }) => void
+  ) => ReturnType<typeof runCatalogueDeletion>;
   approveUser: (userId: string) => Promise<ActionResult>;
   rejectUser: (userId: string) => Promise<ActionResult>;
   toggleUserActive: (userId: string) => Promise<ActionResult>;
@@ -155,6 +156,11 @@ const EMPTY_STORAGE_STATS: StorageStats = {
 
 export function LibraryProvider({ children }: { children: ReactNode }) {
   const { user, isAdmin } = useAuth();
+  const deletionActor = useRef<{ id: string; authorized: boolean } | null>(null);
+  useEffect(() => {
+    deletionActor.current = user ? { id: user.id, authorized: Boolean(isAdmin && canDeleteCatalogue(user)) } : null;
+    return () => { deletionActor.current = null; };
+  }, [user, isAdmin]);
 
   const [songs, setSongs] = useState<Song[]>(() =>
     !isSupabaseConfigured && import.meta.env.DEV ? INITIAL_MOCK_SONGS : []
@@ -418,7 +424,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const updateSong = useCallback(
     async (
       songId: string,
-      updates: Partial<Pick<Song, 'title' | 'artist' | 'album' | 'language' | 'genre'>>
+      updates: Partial<Pick<Song, 'title' | 'artist' | 'album' | 'language' | 'genre' | 'import_metadata'>>
     ) => {
       if (isSupabaseConfigured) {
         await updateSongMetadataInDb(songId, updates);
@@ -430,51 +436,29 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     []
   );
 
-  const deleteSong = useCallback(
-    async (
-      songId: string,
-      keysHint?: { audio_r2_key: string; cover_r2_key: string | null }
-    ) => {
-      const target = keysHint ?? songs.find((s) => s.id === songId);
-
-      if (isSupabaseConfigured) {
-        await deleteSongInDb(songId);
-      }
-
-      if (target) {
-        await deleteTrackFromStorage({
-          audioR2Key: target.audio_r2_key,
-          coverR2Key: target.cover_r2_key,
-        });
-      }
-
-      setSongs((prev) => prev.filter((song) => song.id !== songId));
-      setPlaylists((prev) =>
-        prev.map((pl) => ({
-          ...pl,
-          song_ids: pl.song_ids.filter((id) => id !== songId),
-        }))
-      );
-      setRecentlyPlayedIds((prev) => prev.filter((id) => id !== songId));
-      setFavoritesByUser((prev) => {
-        const next: Record<string, string[]> = {};
-        for (const [uid, ids] of Object.entries(prev)) {
-          next[uid] = ids.filter((id) => id !== songId);
-        }
-        return next;
-      });
-
-      if (isSupabaseConfigured) {
-        try {
-          const stats = await getStorageStats();
-          setRemoteStorageStats(stats);
-        } catch {
-          // Non-fatal stats refresh failure
-        }
-      }
-    },
-    [songs]
-  );
+  const deleteCatalogueSongs = useCallback<LibraryContextValue['deleteCatalogueSongs']>(async (items, progress) => {
+    const authorized = () => Boolean(user?.id && deletionActor.current?.id === user.id && deletionActor.current.authorized);
+    const result = await runCatalogueDeletion(items, {
+      authorized,
+      deleteRows: (targets) => isSupabaseConfigured ? deleteSongsInDb(targets.map(({ id }) => id)) : Promise.resolve({ deleted: targets, blockedIds: [] }),
+      cleanup: deleteCatalogueMedia,
+      removeFromLibrary(ids) {
+        if (!authorized()) return;
+        const removed = new Set(ids);
+        setSongs((prev) => prev.filter((song) => !removed.has(song.id)));
+        commitPlaylists((prev) => prev.map((playlist) => ({
+          ...playlist, song_ids: playlist.song_ids.filter((id) => !removed.has(id)),
+        })));
+        setRecentlyPlayedIds((prev) => prev.filter((id) => !removed.has(id)));
+        setFavoritesByUser((prev) => Object.fromEntries(Object.entries(prev).map(([id, ids]) =>
+          [id, ids.filter((songId) => !removed.has(songId))]
+        )));
+      },
+      progress,
+    });
+    if (authorized()) await refreshLibrary();
+    return result;
+  }, [commitPlaylists, refreshLibrary, user?.id]);
 
   const approveUser = useCallback(
     async (userId: string): Promise<ActionResult> => {
@@ -505,7 +489,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
 
       const updated = approveDevUser(userId);
       if (!updated) {
-        return { ok: false, error: 'Unable to approve user (100-user cap or not found).' };
+        return { ok: false, error: 'Unable to approve user (15-user cap or not found).' };
       }
       setUsers(getDevUsers());
       return { ok: true };
@@ -1223,7 +1207,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       refreshLibrary,
       addSongs,
       updateSong,
-      deleteSong,
+      deleteCatalogueSongs,
       approveUser,
       rejectUser,
       toggleUserActive,
@@ -1258,7 +1242,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       refreshLibrary,
       addSongs,
       updateSong,
-      deleteSong,
+      deleteCatalogueSongs,
       approveUser,
       rejectUser,
       toggleUserActive,

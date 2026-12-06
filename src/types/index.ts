@@ -65,7 +65,9 @@ export interface Song {
   audio_r2_key: string;
   cover_r2_key: string | null;
   file_size_bytes: number;
+  cover_size_bytes?: number;
   file_hash: string;
+  import_metadata?: { mood?: string; embeddedLanguage?: string; embeddedMood?: string; classification?: { languageManual?: boolean; moodManual?: boolean }; artists: string[]; albumArtist: string; year?: number; track?: number; disc?: number; bitrate?: number; format: string };
   created_at: string;
   /** Optional transient stream URL used for browser/native playback resolution */
   stream_url?: string;

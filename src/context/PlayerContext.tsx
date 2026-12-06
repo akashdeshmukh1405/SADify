@@ -9,12 +9,14 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { nativeAudioBridge } from '../lib/nativeAudioBridge';
 import { resolveOfflineMediaUrls } from '../lib/offlineStorage';
 import { resolveAudioStreamUrl } from '../lib/streamResolver';
 import { getPeekCachedCoverUrl } from '../lib/urlCache';
 import type { PlaybackState, RepeatMode, Song } from '../types';
 import { useAuth } from './AuthContext';
+import { useDownloads } from './DownloadContext';
 import { useLibrary } from './LibraryContext';
 
 export interface PlayerContextValue {
@@ -25,6 +27,8 @@ export interface PlayerContextValue {
   originalQueue: Song[];
   isPlaying: boolean;
   isBuffering: boolean;
+  isOfflinePlayback: boolean;
+  canPlaySong: (songId: string) => boolean;
   playbackError: string | null;
   currentTime: number;
   duration: number;
@@ -58,6 +62,10 @@ const REPEAT_CYCLE: RepeatMode[] = ['off', 'all', 'one'];
 
 export function PlayerProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
+  const { isOffline: isOfflinePlayback } = useNetworkStatus();
+  const { downloads } = useDownloads();
+  const availableOfflineIds = useMemo(() => new Set(downloads.filter((record) => record.userId === user?.id).map((record) => record.song.id)), [downloads, user?.id]);
+  const canPlaySong = useCallback((songId: string) => !isOfflinePlayback || availableOfflineIds.has(songId), [availableOfflineIds, isOfflinePlayback]);
   const { songs, favoritesByUser, toggleFavoriteForUser, recordRecentlyPlayed } = useLibrary();
 
   const [playbackState, setPlaybackState] = useState<PlaybackState>(() =>
@@ -65,6 +73,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   );
   const [isFullPlayerOpen, setIsFullPlayerOpen] = useState(false);
   const [dismissedError, setDismissedError] = useState(false);
+  const [offlineError, setOfflineError] = useState<string | null>(null);
+  const offlineRef = useRef(isOfflinePlayback);
 
   const prefetchedNextKeyRef = useRef<string | null>(null);
   const activeTrackIdRef = useRef<string | null>(null);
@@ -72,8 +82,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const recordedPlayForTrackRef = useRef<boolean>(false);
   const userIdRef = useRef<string | null>(user?.id ?? null);
 
+  useEffect(() => { offlineRef.current = isOfflinePlayback; }, [isOfflinePlayback]);
+
   useEffect(() => {
+    const previousOwner = userIdRef.current;
     userIdRef.current = user?.id ?? null;
+    if (previousOwner && previousOwner !== userIdRef.current) {
+      setIsFullPlayerOpen(false);
+      setOfflineError(null);
+      void nativeAudioBridge.loadQueue([], 0, false);
+    }
   }, [user?.id]);
 
   useEffect(() => {
@@ -96,6 +114,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           coverUrl: local.coverUrl || song.cover_url || getPeekCachedCoverUrl(song.cover_r2_key),
         };
       }
+      if (!userIdRef.current || offlineRef.current || !navigator.onLine) throw new Error('Only downloaded tracks are available offline.');
       const streamUrl = await resolveAudioStreamUrl(song, options);
       const coverUrl = song.cover_url || getPeekCachedCoverUrl(song.cover_r2_key);
       return { streamUrl, coverUrl };
@@ -185,6 +204,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             local.coverUrl
           );
         }
+        if (!userIdRef.current || offlineRef.current || !navigator.onLine) return;
         return resolveAudioStreamUrl(nextSong).then((streamUrl) => {
           if (!streamUrl) return;
           const coverUrl = nextSong.cover_url || getPeekCachedCoverUrl(nextSong.cover_r2_key);
@@ -201,33 +221,37 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return favoritesByUser[user.id] ?? [];
   }, [user, favoritesByUser]);
 
-  const clearPlaybackError = useCallback(() => setDismissedError(true), []);
+  const clearPlaybackError = useCallback(() => { setDismissedError(true); setOfflineError(null); }, []);
   const retryPlayback = useCallback(async () => {
     setDismissedError(false);
-    await nativeAudioBridge.retryCurrentTrack();
-  }, []);
+    setOfflineError(null);
+    const current = nativeAudioBridge.getCurrentState().currentSong;
+    if (current && canPlaySong(current.id)) await nativeAudioBridge.retryCurrentTrack();
+  }, [canPlaySong]);
   const openFullPlayer = useCallback(() => setIsFullPlayerOpen(true), []);
   const closeFullPlayer = useCallback(() => setIsFullPlayerOpen(false), []);
 
   const playSongNow = useCallback(
     async (song: Song, contextList?: Song[]) => {
-      const activeList = contextList && contextList.length > 0 ? contextList : songs;
-      const startIndex = Math.max(
-        0,
-        activeList.findIndex((item) => item.id === song.id)
-      );
-      await nativeAudioBridge.loadQueue(activeList, startIndex, true);
+      if (!canPlaySong(song.id) || (isOfflinePlayback && !(await resolveOfflineMediaUrls(user?.id, song.id)).audioUrl)) {
+        setOfflineError('Only downloaded tracks are available offline.');
+        return;
+      }
+      setOfflineError(null);
+      const list = (contextList?.length ? contextList : songs).filter((item) => canPlaySong(item.id));
+      const startIndex = list.findIndex((item) => item.id === song.id);
+      await nativeAudioBridge.loadQueue(startIndex < 0 ? [song, ...list] : list, Math.max(0, startIndex), true);
     },
-    [songs]
+    [canPlaySong, isOfflinePlayback, songs, user?.id]
   );
 
   const playNextInQueue = useCallback(async (song: Song) => {
-    await nativeAudioBridge.insertNext(song);
-  }, []);
+    if (canPlaySong(song.id)) await nativeAudioBridge.insertNext(song);
+  }, [canPlaySong]);
 
   const addToQueue = useCallback(async (song: Song) => {
-    await nativeAudioBridge.addToQueue(song);
-  }, []);
+    if (canPlaySong(song.id)) await nativeAudioBridge.addToQueue(song);
+  }, [canPlaySong]);
 
   const removeFromQueue = useCallback(async (index: number) => {
     await nativeAudioBridge.removeFromQueue(index);
@@ -241,17 +265,27 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (playbackState.isPlaying) {
       await nativeAudioBridge.pause();
     } else {
-      await nativeAudioBridge.play();
+      if (playbackState.currentSong && canPlaySong(playbackState.currentSong.id)) await nativeAudioBridge.play();
     }
-  }, [playbackState.isPlaying]);
+  }, [canPlaySong, playbackState.currentSong, playbackState.isPlaying]);
 
-  const playNext = useCallback(async () => {
-    await nativeAudioBridge.next();
-  }, []);
+  const moveInQueue = useCallback(async (direction: 1 | -1) => {
+    const { queue, currentIndex, repeat } = nativeAudioBridge.getCurrentState();
+    if (!isOfflinePlayback || queue.every((song) => canPlaySong(song.id))) {
+      await (direction === 1 ? nativeAudioBridge.next() : nativeAudioBridge.previous());
+      return;
+    }
+    const earlier = queue.slice(0, currentIndex);
+    const later = queue.slice(currentIndex + 1);
+    const candidates = direction === 1
+      ? [...later, ...(repeat === 'all' ? earlier : [])]
+      : [...earlier.reverse(), ...(repeat === 'all' ? later.reverse() : [])];
+    const local = candidates.find((song) => canPlaySong(song.id));
+    if (local) await playSongNow(local, queue);
+  }, [canPlaySong, isOfflinePlayback, playSongNow]);
 
-  const playPrevious = useCallback(async () => {
-    await nativeAudioBridge.previous();
-  }, []);
+  const playNext = useCallback(() => moveInQueue(1), [moveInQueue]);
+  const playPrevious = useCallback(() => moveInQueue(-1), [moveInQueue]);
 
   const seekTo = useCallback(async (positionSeconds: number) => {
     await nativeAudioBridge.seekTo(positionSeconds);
@@ -280,7 +314,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [favoriteIds]
   );
 
-  const playbackError = dismissedError ? null : (playbackState.errorMessage ?? null);
+  useEffect(() => {
+    const song = playbackState.currentSong;
+    if (isOfflinePlayback && playbackState.isPlaying && song && !canPlaySong(song.id)) {
+      void nativeAudioBridge.pause();
+    }
+  }, [canPlaySong, isOfflinePlayback, playbackState.currentSong, playbackState.isPlaying]);
+
+  const playbackError = offlineError ?? (dismissedError ? null : (playbackState.errorMessage ?? null));
   const isBuffering = Boolean(playbackState.isBuffering || playbackState.status === 'loading');
 
   // Pause and close player automatically if user is signed out or deactivated mid-session
@@ -300,6 +341,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       originalQueue: playbackState.originalQueue ?? playbackState.queue,
       isPlaying: playbackState.isPlaying,
       isBuffering,
+      isOfflinePlayback,
+      canPlaySong,
       playbackError,
       currentTime: playbackState.positionSeconds,
       duration: playbackState.durationSeconds,
@@ -329,6 +372,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [
       playbackState,
       isBuffering,
+      isOfflinePlayback,
+      canPlaySong,
       playbackError,
       isFullPlayerOpen,
       favoriteIds,

@@ -16,7 +16,7 @@ export function StorageMeter({
   const totalBytes = Math.max(0, Number(stats?.total_bytes ?? 0));
   const totalSongs = Math.max(0, Number(stats?.total_songs ?? 0));
   const maxSongs = Math.max(1, Number(stats?.max_songs ?? 5000));
-  const quota = Math.max(1, Number(stats?.quota_bytes ?? 10522669875));
+  const quota = Math.max(1, Number(stats?.quota_bytes ?? 9_800_000_000));
   const currentPct =
     stats?.usage_percentage ??
     Math.min(100, Math.round((totalBytes / quota) * 1000) / 10);

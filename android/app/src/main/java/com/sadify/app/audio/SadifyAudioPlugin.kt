@@ -18,6 +18,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.getcapacitor.JSArray
@@ -27,16 +28,8 @@ import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.google.common.util.concurrent.ListenableFuture
-import okhttp3.Call
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
 @CapacitorPlugin(name = "SadifyAudio")
@@ -46,17 +39,40 @@ class SadifyAudioPlugin : Plugin() {
     private var mediaController: MediaController? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var isTickerRunning = false
-    private val downloadExecutor = Executors.newFixedThreadPool(2)
-    private val downloadHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(20_000, TimeUnit.MILLISECONDS)
-            .readTimeout(45_000, TimeUnit.MILLISECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
+
+    private val downloadServiceListener = object : SadifyDownloadService.EventListener {
+        override fun onProgress(
+            userId: String,
+            songId: String,
+            progressPct: Int,
+            bytesDownloaded: Long,
+            totalBytes: Long
+        ) {
+            emitDownloadProgress(userId, songId, progressPct, bytesDownloaded, totalBytes)
+        }
+
+        override fun onCompleted(record: SadifyOfflineDatabase.OfflineTrackRecord) {
+            val data = recordToJsObject(record)
+            mainHandler.post { notifyListeners("downloadCompleted", data) }
+        }
+
+        override fun onFailed(
+            userId: String,
+            songId: String,
+            errorMessage: String,
+            needsUrlRefresh: Boolean,
+            cancelled: Boolean
+        ) {
+            val data = JSObject().apply {
+                put("userId", userId)
+                put("songId", songId)
+                put("errorMessage", errorMessage)
+                put("needsUrlRefresh", needsUrlRefresh)
+                put("cancelled", cancelled)
+            }
+            mainHandler.post { notifyListeners("downloadFailed", data) }
+        }
     }
-    private val activeDownloadCalls = ConcurrentHashMap<String, Call>()
-    private val cancelledDownloadFlags = ConcurrentHashMap<String, AtomicBoolean>()
 
     private val positionTicker = object : Runnable {
         override fun run() {
@@ -114,10 +130,18 @@ class SadifyAudioPlugin : Plugin() {
                 error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
                 error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
 
-            val friendlyMessage = if (isNetworkError) {
-                "Offline or unstable connection — tap to retry"
-            } else {
-                error.localizedMessage ?: "Native playback error"
+            val status = generateSequence<Throwable>(error) { it.cause }.mapNotNull { cause ->
+                when (cause) {
+                    is CatalogueStreamHttpException -> cause.status
+                    is HttpDataSource.InvalidResponseCodeException -> cause.responseCode
+                    else -> null
+                }
+            }.firstOrNull()
+            val friendlyMessage = when {
+                status == 401 || status == 403 -> "Audio access could not be verified. Tap to retry."
+                status == 404 -> "This audio file is unavailable."
+                isNetworkError -> "Connection lost. Check your internet and tap to retry."
+                else -> "Unable to play this audio. Tap to retry."
             }
 
             val data = JSObject().apply {
@@ -133,13 +157,15 @@ class SadifyAudioPlugin : Plugin() {
     override fun load() {
         super.load()
         ensureController(null)
+        SadifyOfflineDatabase.getInstance(context)
+            .recoverInterruptedDownloads(SadifyDownloadService.getActiveOrQueuedKeys())
+        SadifyDownloadService.setEventListener(downloadServiceListener)
     }
 
     override fun handleOnDestroy() {
         stopPositionTicker()
-        activeDownloadCalls.values.forEach { it.cancel() }
-        activeDownloadCalls.clear()
-        downloadExecutor.shutdownNow()
+        // Keep SadifyDownloadService running in background; only detach Activity UI listener.
+        SadifyDownloadService.setEventListener(null)
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         mediaController = null
@@ -270,6 +296,7 @@ class SadifyAudioPlugin : Plugin() {
         val artist = obj.optString("artist", "Unknown Artist")
         val album = obj.optString("album", "Single")
         val streamUrl = obj.optString("streamUrl", "")
+        val catalogueAudioKey = obj.optString("catalogueAudioKey", "")
         val coverUrl = obj.optString("coverUrl", "")
 
         val metadataBuilder = MediaMetadata.Builder()
@@ -287,9 +314,17 @@ class SadifyAudioPlugin : Plugin() {
 
         if (streamUrl.isNotBlank()) {
             itemBuilder.setUri(Uri.parse(streamUrl))
+        } else if (catalogueAudioKey.isNotBlank()) {
+            itemBuilder.setUri(CatalogueStreamResolver.mediaUri(catalogueAudioKey))
         }
 
         return itemBuilder.build()
+    }
+
+    @PluginMethod
+    fun configureCatalogueStreaming(call: PluginCall) {
+        CatalogueStreamResolver.configure(call.getString("origin"), call.getString("publicKey"), call.getString("accessToken"))
+        call.resolve()
     }
 
     @PluginMethod
@@ -414,6 +449,7 @@ class SadifyAudioPlugin : Plugin() {
     @PluginMethod
     fun play(call: PluginCall) {
         withController(call) { controller ->
+            if (controller.playbackState == Player.STATE_IDLE && controller.mediaItemCount > 0) controller.prepare()
             controller.playWhenReady = true
             controller.play()
             call.resolve(buildStatePayload(controller))
@@ -604,179 +640,102 @@ class SadifyAudioPlugin : Plugin() {
         }
     }
 
-    private fun sanitizeSegment(raw: String, fallback: String): String {
-        val cleaned = raw.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        return if (cleaned.isBlank()) fallback else cleaned
-    }
-
-    private fun getUserOfflineDir(userId: String): File {
-        val safeUser = sanitizeSegment(userId, "default_user")
-        val rootDir = File(context.filesDir, "offline_media")
-        val userDir = File(rootDir, safeUser)
-        if (!userDir.exists()) {
-            userDir.mkdirs()
-        }
-        return userDir
-    }
-
-    private fun resolveSafeChildFile(userDir: File, filePathOrName: String): File? {
-        if (filePathOrName.isBlank()) return null
-        val candidate = if (filePathOrName.contains(File.separator)) {
-            File(filePathOrName)
-        } else {
-            File(userDir, filePathOrName)
-        }
-        return try {
-            val baseCanon = userDir.canonicalPath + File.separator
-            val candCanon = candidate.canonicalPath
-            if (candCanon.startsWith(baseCanon)) candidate else null
-        } catch (_: Exception) {
-            null
+    private fun recordToJsObject(rec: SadifyOfflineDatabase.OfflineTrackRecord): JSObject {
+        return JSObject().apply {
+            put("userId", rec.userId)
+            put("songId", rec.songId)
+            put("fileHash", rec.fileHash)
+            put("songJson", rec.songJson)
+            put("audioPath", rec.audioPath)
+            put("audioUri", rec.audioUri)
+            put("coverPath", rec.coverPath ?: JSONObject.NULL)
+            put("coverUri", rec.coverUri ?: JSONObject.NULL)
+            put("expectedBytes", rec.expectedBytes)
+            put("audioSizeBytes", rec.audioSizeBytes)
+            put("coverSizeBytes", rec.coverSizeBytes)
+            put("totalBytes", rec.totalBytes)
+            put("status", rec.status)
+            put("progressPct", rec.progressPct)
+            put("bytesDownloaded", rec.bytesDownloaded)
+            put("errorMessage", rec.errorMessage ?: JSONObject.NULL)
+            put("downloadedAt", rec.downloadedAt)
         }
     }
 
     @PluginMethod
-    fun downloadToPrivateStorage(call: PluginCall) {
+    fun enqueuePrivateDownload(call: PluginCall) {
         val userId = call.getString("userId")?.trim().orEmpty()
         val songId = call.getString("songId")?.trim().orEmpty()
         val fileHash = call.getString("fileHash")?.trim().orEmpty()
+        val songTitle = call.getString("songTitle")?.trim().orEmpty().ifBlank { "SADify Track" }
+        val songJson = call.getString("songJson")?.trim().orEmpty()
         val audioUrl = call.getString("audioUrl")?.trim().orEmpty()
         val coverUrl = call.getString("coverUrl")?.trim().orEmpty()
-        val ext = sanitizeSegment(call.getString("extension") ?: "mp3", "mp3").lowercase()
+        val ext = SadifyDownloadService.sanitizeSegment(call.getString("extension") ?: "mp3", "mp3").lowercase()
+        val expectedBytes = call.getLong("expectedBytes") ?: 0L
 
         if (userId.isBlank() || songId.isBlank() || audioUrl.isBlank()) {
             call.reject("userId, songId, and audioUrl are required")
             return
         }
 
-        val taskKey = "${sanitizeSegment(userId, "u")}::${sanitizeSegment(songId, "s")}"
-        val cancelFlag = AtomicBoolean(false)
-        cancelledDownloadFlags[taskKey] = cancelFlag
+        val db = SadifyOfflineDatabase.getInstance(context)
+        val existing = db.findVerifiedDuplicate(userId, songId, fileHash)
+        if (existing != null) {
+            downloadServiceListener.onCompleted(existing)
+            call.resolve(JSObject().apply {
+                put("enqueued", false)
+                put("alreadyDownloaded", true)
+                put("record", recordToJsObject(existing))
+            })
+            return
+        }
 
-        downloadExecutor.execute {
-            val userDir = getUserOfflineDir(userId)
-            val baseKey = sanitizeSegment(fileHash.ifBlank { songId }, songId)
-            val audioFile = File(userDir, "audio_${baseKey}.$ext")
-            val partFile = File(userDir, "audio_${baseKey}.$ext.part")
-            val coverFile = if (coverUrl.isNotBlank()) File(userDir, "cover_${baseKey}.jpg") else null
+        val payload = SadifyDownloadService.DownloadRequestPayload(
+            userId = userId,
+            songId = songId,
+            fileHash = fileHash.ifBlank { songId },
+            songTitle = songTitle,
+            songJson = songJson,
+            audioUrl = audioUrl,
+            coverUrl = coverUrl,
+            extension = ext,
+            expectedBytes = expectedBytes
+        )
+        val enqueued = SadifyDownloadService.enqueue(context, payload)
+        call.resolve(JSObject().apply {
+            put("enqueued", enqueued)
+            put("alreadyDownloaded", false)
+        })
+    }
 
-            try {
-                var audioBytes: Long
-                if (audioFile.exists() && audioFile.length() > 0L) {
-                    audioBytes = audioFile.length()
-                    emitDownloadProgress(userId, songId, 100, audioBytes, audioBytes)
-                } else {
-                    if (partFile.exists()) {
-                        partFile.delete()
-                    }
-                    val request = Request.Builder().url(audioUrl).get().build()
-                    val okCall = downloadHttpClient.newCall(request)
-                    activeDownloadCalls[taskKey] = okCall
+    @PluginMethod
+    fun listNativeDownloads(call: PluginCall) {
+        val userId = call.getString("userId")?.trim().orEmpty()
+        if (userId.isBlank()) {
+            call.reject("userId is required")
+            return
+        }
 
-                    okCall.execute().use { response ->
-                        if (!response.isSuccessful) {
-                            throw IllegalStateException("Download failed with HTTP ${response.code}")
-                        }
-                        val body = response.body ?: throw IllegalStateException("Empty audio response body")
-                        val totalBytes = body.contentLength()
-                        var downloaded = 0L
-                        var lastPct = -1
+        val db = SadifyOfflineDatabase.getInstance(context)
+        db.recoverInterruptedDownloads(SadifyDownloadService.getActiveOrQueuedKeys())
 
-                        body.byteStream().use { input ->
-                            FileOutputStream(partFile).use { output ->
-                                val buffer = ByteArray(16 * 1024)
-                                while (true) {
-                                    if (cancelFlag.get()) {
-                                        throw InterruptedException("Download cancelled")
-                                    }
-                                    val read = input.read(buffer)
-                                    if (read == -1) break
-                                    output.write(buffer, 0, read)
-                                    downloaded += read
-                                    val pct = if (totalBytes > 0L) {
-                                        ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99)
-                                    } else {
-                                        0
-                                    }
-                                    if (pct != lastPct) {
-                                        lastPct = pct
-                                        emitDownloadProgress(userId, songId, pct, downloaded, totalBytes)
-                                    }
-                                }
-                                output.flush()
-                            }
-                        }
-                    }
+        val allRecords = db.getAllTracksForUser(userId)
+        val completedArr = JSArray()
+        val statesArr = JSArray()
 
-                    if (cancelFlag.get()) {
-                        throw InterruptedException("Download cancelled")
-                    }
-
-                    if (audioFile.exists()) {
-                        audioFile.delete()
-                    }
-                    if (!partFile.renameTo(audioFile)) {
-                        throw IllegalStateException("Failed to finalize downloaded audio file")
-                    }
-                    audioBytes = audioFile.length()
-                }
-
-                var coverSizeBytes = 0L
-                var resolvedCoverPath: String? = null
-                var resolvedCoverUri: String? = null
-
-                if (coverFile != null) {
-                    if (coverFile.exists() && coverFile.length() > 0L) {
-                        coverSizeBytes = coverFile.length()
-                        resolvedCoverPath = coverFile.absolutePath
-                        resolvedCoverUri = Uri.fromFile(coverFile).toString()
-                    } else if (!cancelFlag.get()) {
-                        try {
-                            val coverReq = Request.Builder().url(coverUrl).get().build()
-                            downloadHttpClient.newCall(coverReq).execute().use { coverResp ->
-                                if (coverResp.isSuccessful) {
-                                    coverResp.body?.byteStream()?.use { cIn ->
-                                        FileOutputStream(coverFile).use { cOut ->
-                                            cIn.copyTo(cOut)
-                                        }
-                                    }
-                                    if (coverFile.exists() && coverFile.length() > 0L) {
-                                        coverSizeBytes = coverFile.length()
-                                        resolvedCoverPath = coverFile.absolutePath
-                                        resolvedCoverUri = Uri.fromFile(coverFile).toString()
-                                    }
-                                }
-                            }
-                        } catch (_: Exception) {
-                            // Cover image download failure is non-fatal
-                        }
-                    }
-                }
-
-                emitDownloadProgress(userId, songId, 100, audioBytes, audioBytes)
-
-                val result = JSObject().apply {
-                    put("audioPath", audioFile.absolutePath)
-                    put("audioUri", Uri.fromFile(audioFile).toString())
-                    put("audioSizeBytes", audioBytes)
-                    put("coverPath", resolvedCoverPath ?: JSONObject.NULL)
-                    put("coverUri", resolvedCoverUri ?: JSONObject.NULL)
-                    put("coverSizeBytes", coverSizeBytes)
-                }
-                mainHandler.post { call.resolve(result) }
-            } catch (cancelled: InterruptedException) {
-                if (partFile.exists()) partFile.delete()
-                mainHandler.post { call.reject(cancelled.message ?: "Download cancelled", "CANCELLED") }
-            } catch (e: Exception) {
-                if (partFile.exists()) partFile.delete()
-                val msg = if (cancelFlag.get()) "Download cancelled" else (e.localizedMessage ?: "Download failed")
-                val code = if (cancelFlag.get()) "CANCELLED" else "DOWNLOAD_FAILED"
-                mainHandler.post { call.reject(msg, code, e) }
-            } finally {
-                activeDownloadCalls.remove(taskKey)
-                cancelledDownloadFlags.remove(taskKey)
+        for (rec in allRecords) {
+            val js = recordToJsObject(rec)
+            statesArr.put(js)
+            if (rec.status == SadifyOfflineDatabase.STATUS_COMPLETED) {
+                completedArr.put(js)
             }
         }
+
+        call.resolve(JSObject().apply {
+            put("records", completedArr)
+            put("states", statesArr)
+        })
     }
 
     private fun emitDownloadProgress(
@@ -800,19 +759,16 @@ class SadifyAudioPlugin : Plugin() {
     fun cancelPrivateDownload(call: PluginCall) {
         val userId = call.getString("userId")?.trim().orEmpty()
         val songId = call.getString("songId")?.trim().orEmpty()
-        if (userId.isBlank() || songId.isBlank()) {
-            call.resolve()
-            return
+        if (userId.isNotBlank() && songId.isNotBlank()) {
+            SadifyDownloadService.cancel(context, userId, songId)
         }
-        val taskKey = "${sanitizeSegment(userId, "u")}::${sanitizeSegment(songId, "s")}"
-        cancelledDownloadFlags[taskKey]?.set(true)
-        activeDownloadCalls.remove(taskKey)?.cancel()
         call.resolve()
     }
 
     @PluginMethod
     fun deletePrivateTrack(call: PluginCall) {
         val userId = call.getString("userId")?.trim().orEmpty()
+        val songId = call.getString("songId")?.trim().orEmpty()
         val audioPath = call.getString("audioPath")?.trim().orEmpty()
         val coverPath = call.getString("coverPath")?.trim().orEmpty()
         if (userId.isBlank()) {
@@ -820,33 +776,68 @@ class SadifyAudioPlugin : Plugin() {
             return
         }
 
-        val userDir = getUserOfflineDir(userId)
-        resolveSafeChildFile(userDir, audioPath)?.let { if (it.exists()) it.delete() }
-        resolveSafeChildFile(userDir, coverPath)?.let { if (it.exists()) it.delete() }
+        val db = SadifyOfflineDatabase.getInstance(context)
+        val rec = if (songId.isNotBlank()) db.getRecord(userId, songId) else null
+        val userDir = SadifyDownloadService.getUserOfflineDir(context, userId)
+
+        val effectiveAudioPath = audioPath.ifBlank { rec?.audioPath.orEmpty() }
+        val effectiveCoverPath = coverPath.ifBlank { rec?.coverPath.orEmpty() }
+
+        SadifyDownloadService.resolveSafeChildFile(userDir, effectiveAudioPath)?.let { if (it.exists()) it.delete() }
+        SadifyDownloadService.resolveSafeChildFile(userDir, effectiveCoverPath)?.let { if (it.exists()) it.delete() }
+        if (effectiveAudioPath.isNotBlank()) {
+            File("$effectiveAudioPath.part").let { if (it.exists()) it.delete() }
+        }
+        if (songId.isNotBlank()) {
+            db.deleteTrack(userId, songId)
+        }
         call.resolve()
     }
 
     @PluginMethod
     fun checkPrivateFileExists(call: PluginCall) {
         val userId = call.getString("userId")?.trim().orEmpty()
+        val songId = call.getString("songId")?.trim().orEmpty()
         val audioPath = call.getString("audioPath")?.trim().orEmpty()
         val coverPath = call.getString("coverPath")?.trim().orEmpty()
-        if (userId.isBlank() || audioPath.isBlank()) {
+        if (userId.isBlank()) {
             call.resolve(JSObject().apply { put("exists", false) })
             return
         }
 
-        val userDir = getUserOfflineDir(userId)
-        val audioFile = resolveSafeChildFile(userDir, audioPath)
-        val exists = audioFile != null && audioFile.exists() && audioFile.length() > 0L
-        val coverFile = if (exists) resolveSafeChildFile(userDir, coverPath) else null
+        val db = SadifyOfflineDatabase.getInstance(context)
+        val rec = if (songId.isNotBlank()) db.getRecord(userId, songId) else null
+        if (rec != null && rec.status != SadifyOfflineDatabase.STATUS_COMPLETED) {
+            call.resolve(JSObject().apply { put("exists", false) })
+            return
+        }
+
+        val effectiveAudioPath = audioPath.ifBlank { rec?.audioPath.orEmpty() }
+        val effectiveCoverPath = coverPath.ifBlank { rec?.coverPath.orEmpty() }
+        if (effectiveAudioPath.isBlank()) {
+            call.resolve(JSObject().apply { put("exists", false) })
+            return
+        }
+
+        val userDir = SadifyDownloadService.getUserOfflineDir(context, userId)
+        val audioFile = SadifyDownloadService.resolveSafeChildFile(userDir, effectiveAudioPath)
+        val validLength = audioFile != null &&
+            audioFile.exists() &&
+            audioFile.length() > 0L &&
+            (rec == null || rec.audioSizeBytes <= 0L || audioFile.length() == rec.audioSizeBytes)
+
+        val coverFile = if (validLength) SadifyDownloadService.resolveSafeChildFile(userDir, effectiveCoverPath) else null
         val hasCover = coverFile != null && coverFile.exists() && coverFile.length() > 0L
 
+        if (!validLength && songId.isNotBlank() && rec != null) {
+            db.deleteTrack(userId, songId)
+        }
+
         call.resolve(JSObject().apply {
-            put("exists", exists)
-            put("audioUri", if (exists) Uri.fromFile(audioFile!!).toString() else JSONObject.NULL)
+            put("exists", validLength)
+            put("audioUri", if (validLength) Uri.fromFile(audioFile!!).toString() else JSONObject.NULL)
             put("coverUri", if (hasCover) Uri.fromFile(coverFile!!).toString() else JSONObject.NULL)
-            put("totalBytes", (audioFile?.length() ?: 0L) + (if (hasCover) coverFile!!.length() else 0L))
+            put("totalBytes", (if (validLength) audioFile!!.length() else 0L) + (if (hasCover) coverFile!!.length() else 0L))
         })
     }
 
@@ -858,13 +849,8 @@ class SadifyAudioPlugin : Plugin() {
             return
         }
 
-        val userDir = getUserOfflineDir(userId)
-        var usedBytes = 0L
-        userDir.listFiles()?.forEach { file ->
-            if (file.isFile && !file.name.endsWith(".part")) {
-                usedBytes += file.length()
-            }
-        }
+        val db = SadifyOfflineDatabase.getInstance(context)
+        val usedBytes = db.getUsedBytesForUser(userId)
         val availableBytes = try {
             StatFs(context.filesDir.absolutePath).availableBytes
         } catch (_: Exception) {
@@ -877,21 +863,33 @@ class SadifyAudioPlugin : Plugin() {
         })
     }
 
+    // Both analytics operations flush the live player on Media3's application looper.
+    private fun runPlaybackAnalytics(call: PluginCall, action: () -> Unit) {
+        mainHandler.post {
+            try {
+                action()
+            } catch (error: Exception) {
+                call.reject("Unable to update playback analytics", error)
+            }
+        }
+    }
+
     @PluginMethod
     fun setAnalyticsUser(call: PluginCall) {
         val userId = call.getString("userId")
-        PlaybackService.setActiveUserId(context, userId)
-        call.resolve()
+        runPlaybackAnalytics(call) {
+            PlaybackService.setActiveUserId(context, userId)
+            call.resolve()
+        }
     }
 
     @PluginMethod
     fun drainNativeListeningMetrics(call: PluginCall) {
         val userId = call.getString("userId")
-        val buckets = PlaybackService.drainListeningMetricsForUser(context, userId)
-        val result = JSObject().apply {
-            put("buckets", buckets)
+        runPlaybackAnalytics(call) {
+            val buckets = PlaybackService.drainListeningMetricsForUser(context, userId)
+            call.resolve(JSObject().apply { put("buckets", buckets) })
         }
-        call.resolve(result)
     }
 
     @PluginMethod

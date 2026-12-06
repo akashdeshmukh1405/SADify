@@ -1,89 +1,24 @@
-import { Home, Library, Search, Shield, User } from 'lucide-react';
-import type { ComponentType } from 'react';
-import { useAuth } from '../../context/AuthContext';
+import { Download, Home, Library, Search } from 'lucide-react';
 import { useNavigation } from '../../context/NavigationContext';
 import type { ScreenName } from '../../types';
 
-interface NavTab {
-  id: 'home' | 'search' | 'library' | 'profile' | 'admin';
-  target: ScreenName;
-  activeScreens: ScreenName[];
-  label: string;
-  icon: ComponentType<{ className?: string }>;
-}
-
-const BASE_TABS: NavTab[] = [
-  {
-    id: 'home',
-    target: 'HomeDashboard',
-    activeScreens: ['HomeDashboard'],
-    label: 'Home',
-    icon: Home,
-  },
-  {
-    id: 'search',
-    target: 'SearchScreen',
-    activeScreens: ['SearchScreen'],
-    label: 'Search',
-    icon: Search,
-  },
-  {
-    id: 'library',
-    target: 'AllSongsScreen',
-    activeScreens: ['AllSongsScreen', 'FavoritesScreen', 'PlaylistsScreen', 'DownloadsScreen'],
-    label: 'Library',
-    icon: Library,
-  },
-  {
-    id: 'profile',
-    target: 'ProfileScreen',
-    activeScreens: ['ProfileScreen'],
-    label: 'Profile',
-    icon: User,
-  },
+const tabs: { screen: ScreenName; routes: ScreenName[]; label: string; icon: typeof Home }[] = [
+  { screen: 'HomeDashboard', routes: ['HomeDashboard'], label: 'Home', icon: Home },
+  { screen: 'SearchScreen', routes: ['SearchScreen'], label: 'Search', icon: Search },
+  { screen: 'AllSongsScreen', routes: ['AllSongsScreen', 'FavoritesScreen', 'PlaylistsScreen'], label: 'Library', icon: Library },
+  { screen: 'DownloadsScreen', routes: ['DownloadsScreen'], label: 'Downloads', icon: Download },
 ];
 
-const ADMIN_TAB: NavTab = {
-  id: 'admin',
-  target: 'AdminDashboard',
-  activeScreens: ['AdminDashboard', 'UploadSongsScreen'],
-  label: 'Admin',
-  icon: Shield,
-};
-
 export function BottomNav() {
-  const { isAdmin } = useAuth();
   const { currentScreen, navigate } = useNavigation();
-
-  const tabs = isAdmin ? [...BASE_TABS, ADMIN_TAB] : BASE_TABS;
-
   return (
-    <nav
-      aria-label="Primary navigation"
-      className="shrink-0 border-t border-white/10 bg-[#141821]/95 px-2 pb-safe pt-1 backdrop-blur-md md:hidden"
-    >
-      <div
-        className={`grid gap-1 pb-1 ${isAdmin ? 'grid-cols-5' : 'grid-cols-4'}`}
-      >
-        {tabs.map(({ id, target, activeScreens, label, icon: Icon }) => {
-          const isActive = activeScreens.includes(currentScreen);
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => navigate(target)}
-              className={`flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl px-1 py-1.5 text-[11px] font-medium transition-colors ${
-                isActive
-                  ? 'text-accent-primary'
-                  : 'text-text-muted hover:bg-bg-surface/60 hover:text-text-primary'
-              }`}
-            >
-              <Icon className={`h-5 w-5 ${isActive ? 'stroke-[2.25]' : 'stroke-[1.75]'}`} />
-              <span>{label}</span>
-            </button>
-          );
-        })}
-      </div>
+    <nav aria-label="Primary navigation" className="grid shrink-0 grid-cols-4 border-t border-white/10 bg-[#0b100e] px-1 pb-safe lg:hidden">
+      {tabs.map(({ screen, routes, label, icon: Icon }) => (
+        <button key={screen} type="button" className="mobile-tab" aria-current={routes.includes(currentScreen) ? 'page' : undefined}
+          onClick={() => navigate(screen, { genre: null, language: null })}>
+          <Icon size={20} aria-hidden /><span>{label}</span>
+        </button>
+      ))}
     </nav>
   );
 }

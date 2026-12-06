@@ -1,5 +1,5 @@
 // Supabase Edge Function: manage-users
-// Public registration approval workflow, admin bootstrap, activation toggle, permanent delete & password reset.
+// Public registration approval workflow, activation toggle, permanent delete & password reset.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -10,13 +10,11 @@ const corsHeaders = {
 };
 
 const ADMIN_EMAIL = 'deshmukhakash137@gmail.com';
-const ADMIN_MOBILE = '7498538728';
-const ADMIN_NAME = 'Akash Deshmukh';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   });
 }
 
@@ -53,7 +51,14 @@ function generateSecureTempPassword(length = 12): string {
 
 type ManageUsersPayload =
   | {
-      action: 'bootstrap_admin';
+      action: 'login_with_identifier';
+      identifier: string;
+      password: string;
+    }
+  | {
+      action: 'check_registration_availability';
+      email: string;
+      mobile_number: string;
     }
   | {
       action: 'approve_user';
@@ -92,6 +97,7 @@ type ManageUsersPayload =
     }
   | {
       action: 'complete_mandatory_password_change';
+      current_password: string;
       new_password: string;
     };
 
@@ -119,124 +125,174 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: 'Invalid JSON request body' }, 400);
   }
 
+  if (!payload || typeof payload.action !== 'string') {
+    return jsonResponse({ error: 'Invalid action' }, 400);
+  }
+
   const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 
-  // Allow initial bootstrap_admin only if no approved admin exists yet OR caller is already an active admin
-  if (payload.action === 'bootstrap_admin') {
-    const { count: existingAdmins, error: adminCountErr } = await supabaseAdmin
-      .from('users')
-      .select('id', { count: 'exact', head: true })
-      .eq('role', 'admin')
-      .eq('status', 'approved');
+  async function sha256Hex(input: string): Promise<string> {
+    const bytes = new TextEncoder().encode(input);
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .slice(0, 32);
+  }
 
-    if (adminCountErr) {
-      return jsonResponse({ error: adminCountErr.message }, 500);
+  // Global and normalized subject buckets do not trust request-supplied IP headers.
+  function normalizeMobile(input: string): string {
+    const digits = input.replace(/[^0-9]/g, '');
+    return digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits;
+  }
+
+  async function enforceRateLimit(scopes: Array<[string, number]>): Promise<Response | null> {
+    const results = await Promise.all(scopes.map(([key, max]) =>
+      supabaseAdmin.rpc('check_and_record_auth_attempt', {
+        p_scope_key: key, p_max_attempts: max, p_window_seconds: 900, p_reset: false,
+      })
+    ));
+    const rows = results.map(({ data }) => Array.isArray(data) ? data[0] : data);
+    if (results.some(({ error }) => error) || rows.some((row) => typeof row?.allowed !== 'boolean')) {
+      return jsonResponse({ error: 'Authentication service temporarily unavailable' }, 503);
+    }
+    if (rows.some((row) => !row.allowed)) {
+      return jsonResponse({ error: 'Too many attempts. Please wait a few minutes and try again.' }, 429);
+    }
+    return null;
+  }
+
+  // Rate-limited Email or Mobile login without anonymous account enumeration / PII leaks
+  if (payload.action === 'login_with_identifier') {
+    const identifier = typeof payload.identifier === 'string' ? payload.identifier.trim().toLowerCase() : '';
+    const password = typeof payload.password === 'string' ? payload.password : '';
+    if (!identifier || identifier.length > 254 || !password || password.length > 1024) {
+      return jsonResponse({ error: 'Enter your Email ID or Mobile Number and password.' }, 400);
     }
 
-    if ((existingAdmins ?? 0) > 0) {
-      const authHeader = req.headers.get('Authorization');
-      if (!authHeader) {
-        return jsonResponse({ error: 'Forbidden: admin already exists' }, 403);
-      }
-      const callerClient = createClient(supabaseUrl, supabaseAnonKey, {
-        global: { headers: { Authorization: authHeader } },
-      });
-      const { data: callerData } = await callerClient.auth.getUser();
-      const callerId = callerData.user?.id;
-      if (!callerId) {
-        return jsonResponse({ error: 'Forbidden' }, 403);
-      }
-      const { data: callerProfile } = await supabaseAdmin
-        .from('users')
-        .select('role, status, is_active')
-        .eq('id', callerId)
-        .single();
-      if (
-        !callerProfile ||
-        callerProfile.role !== 'admin' ||
-        callerProfile.status !== 'approved' ||
-        callerProfile.is_active !== true
-      ) {
-        return jsonResponse({ error: 'Forbidden: active admin required' }, 403);
-      }
-    }
+    const mobile = normalizeMobile(identifier);
+    const subject = identifier.includes('@') ? identifier : mobile;
+    const idHash = await sha256Hex(subject);
+    const limit = await enforceRateLimit([['login_global', 100], ['login_id:' + idHash, 8]]);
+    if (limit) return limit;
 
-    const { data: authList, error: listErr } = await supabaseAdmin.auth.admin.listUsers({
-      page: 1,
-      perPage: 1000,
-    });
-    if (listErr) {
-      return jsonResponse({ error: listErr.message }, 500);
-    }
-
-    let adminAuthUser = authList.users.find(
-      (u) => u.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+    const { data: lookupData, error: lookupErr } = await supabaseAdmin.rpc(
+      'lookup_email_by_identifier',
+      { identifier }
     );
+    const lookupRow = Array.isArray(lookupData) ? lookupData[0] : lookupData;
+    const resolvedEmail = !lookupErr && lookupRow?.email ? String(lookupRow.email) : null;
 
-    if (!adminAuthUser) {
-      const bootstrapPassword = Deno.env.get('ADMIN_BOOTSTRAP_PASSWORD')?.trim();
-      if (!bootstrapPassword || bootstrapPassword.length < 10) {
-        return jsonResponse(
-          {
-            error:
-              'Create the admin user in Supabase Dashboard (Authentication -> Users) or set ADMIN_BOOTSTRAP_PASSWORD in Edge Function secrets before running bootstrap_admin.',
-          },
-          400
-        );
-      }
-      const { data: created, error: createErr } = await supabaseAdmin.auth.admin.createUser({
-        email: ADMIN_EMAIL,
-        password: bootstrapPassword,
-        email_confirm: true,
-        user_metadata: {
-          display_name: ADMIN_NAME,
-          mobile_number: ADMIN_MOBILE,
-        },
-      });
-      if (createErr || !created.user) {
-        return jsonResponse(
-          { error: createErr?.message ?? 'Failed to bootstrap admin auth user' },
-          500
-        );
-      }
-      adminAuthUser = created.user;
-    } else {
-      await supabaseAdmin.auth.admin.updateUserById(adminAuthUser.id, {
-        email_confirm: true,
-        ban_duration: 'none',
-      });
+    if (!resolvedEmail) {
+      return jsonResponse({ error: 'Invalid login credentials.' }, 401);
     }
 
-    const { data: upsertedAdmin, error: upsertErr } = await supabaseAdmin
+    const accountHash = await sha256Hex(resolvedEmail.toLowerCase());
+    const accountScope = 'login_account:' + accountHash;
+    const accountLimit = await enforceRateLimit([[accountScope, 8]]);
+    if (accountLimit) return accountLimit;
+
+    const authClient = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+    const { data: signInData, error: signInErr } = await authClient.auth.signInWithPassword({
+      email: resolvedEmail,
+      password,
+    });
+
+    if (signInErr || !signInData.session || !signInData.user) {
+      return jsonResponse({ error: 'Invalid login credentials.' }, 401);
+    }
+
+    await Promise.all([accountScope, 'login_id:' + idHash].map((key) =>
+      supabaseAdmin.rpc('check_and_record_auth_attempt', {
+        p_scope_key: key, p_max_attempts: 8, p_window_seconds: 900, p_reset: true,
+      })
+    ));
+
+    const { data: profile } = await supabaseAdmin
       .from('users')
-      .upsert(
-        {
-          id: adminAuthUser.id,
-          email: ADMIN_EMAIL,
-          mobile_number: ADMIN_MOBILE,
-          display_name: ADMIN_NAME,
-          role: 'admin',
-          status: 'approved',
-          is_active: true,
-        },
-        { onConflict: 'id' }
+      .select(
+        'id, email, mobile_number, display_name, role, status, is_active, must_change_password, password_reset_requested_at, temp_password_expires_at, created_at'
       )
-      .select('id, email, mobile_number, display_name, role, status, is_active, created_at')
-      .single();
+      .eq('id', signInData.user.id)
+      .maybeSingle();
 
-    if (upsertErr) {
-      return jsonResponse({ error: upsertErr.message }, 500);
+    if (!profile) {
+      return jsonResponse({ error: 'Access suspended or unauthorized. Contact Akash.' }, 403);
+    }
+    if (profile.status === 'pending') {
+      return jsonResponse({ error: 'Your account is pending approval by Akash.' }, 403);
+    }
+    if (profile.status === 'rejected') {
+      return jsonResponse(
+        { error: 'Your registration request was declined. Contact Akash.' },
+        403
+      );
+    }
+    if (profile.status !== 'approved' || profile.is_active !== true) {
+      return jsonResponse({ error: 'Access suspended or unauthorized. Contact Akash.' }, 403);
+    }
+    if (
+      profile.must_change_password &&
+      !(Date.parse(String(profile.temp_password_expires_at)) > Date.now())
+    ) {
+      return jsonResponse(
+        {
+          error:
+            'Your temporary password has expired. Please submit a new Forgot Password request to Akash.',
+        },
+        403
+      );
     }
 
-    return jsonResponse({ user: upsertedAdmin });
+    return jsonResponse({
+      ok: true,
+      session: {
+        access_token: signInData.session.access_token,
+        refresh_token: signInData.session.refresh_token,
+        expires_in: signInData.session.expires_in,
+        expires_at: signInData.session.expires_at,
+        token_type: signInData.session.token_type,
+      },
+      user: profile,
+    });
+  }
+
+  if (payload.action === 'check_registration_availability') {
+    const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
+    const rawMobile = typeof payload.mobile_number === 'string' ? payload.mobile_number.trim() : '';
+    const mobile = normalizeMobile(rawMobile);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || rawMobile.length > 32 || mobile.length !== 10) {
+      return jsonResponse({ error: 'Valid email and mobile number are required' }, 400);
+    }
+    const emailHash = await sha256Hex(email);
+    const mobileHash = await sha256Hex(mobile);
+    const limit = await enforceRateLimit([['reg_global', 100], ['reg_email:' + emailHash, 15], ['reg_mobile:' + mobileHash, 15]]);
+    if (limit) return limit;
+
+    const { data, error } = await supabaseAdmin.rpc('check_registration_availability', {
+      check_email: email,
+      check_mobile: mobile,
+    });
+    if (error) {
+      return jsonResponse({ error: error.message }, 500);
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    return jsonResponse({
+      ok: true,
+      email_taken: Boolean(row?.email_taken),
+      mobile_taken: Boolean(row?.mobile_taken),
+    });
   }
 
   // All other actions require an active, approved Admin JWT
   const authHeader = req.headers.get('Authorization');
-  if (!authHeader) {
-    return jsonResponse({ error: 'Missing Authorization header' }, 401);
+  const callerJwt = authHeader?.match(/^Bearer\s+([^\s,]+)$/i)?.[1];
+  if (!callerJwt) {
+    return jsonResponse({ error: 'Bearer token required' }, 401);
   }
 
   const callerClient = createClient(supabaseUrl, supabaseAnonKey, {
@@ -246,7 +302,7 @@ Deno.serve(async (req: Request) => {
   const {
     data: { user: caller },
     error: callerError,
-  } = await callerClient.auth.getUser();
+  } = await callerClient.auth.getUser(callerJwt);
 
   if (callerError || !caller) {
     return jsonResponse({ error: 'Invalid or expired JWT' }, 401);
@@ -269,16 +325,19 @@ Deno.serve(async (req: Request) => {
 
   // Approved active members must be able to change their own temporary password
   if (payload.action === 'complete_mandatory_password_change') {
-    const newPassword = payload.new_password?.trim();
-    if (!newPassword || newPassword.length < 6) {
-      return jsonResponse({ error: 'New password must be at least 6 characters' }, 400);
+    if (callerProfile.must_change_password !== true) {
+      return jsonResponse({ error: 'No mandatory password change is pending' }, 403);
+    }
+    const currentPassword = typeof payload.current_password === 'string' ? payload.current_password : '';
+    const newPassword = typeof payload.new_password === 'string' ? payload.new_password.trim() : '';
+    if (!currentPassword || currentPassword.length > 1024 || newPassword === currentPassword) {
+      return jsonResponse({ error: 'Enter your current temporary password and choose a different new password' }, 400);
+    }
+    if (newPassword.length < 6 || new TextEncoder().encode(newPassword).length > 72) {
+      return jsonResponse({ error: 'New password must be at least 6 characters and at most 72 UTF-8 bytes' }, 400);
     }
 
-    if (
-      callerProfile.must_change_password &&
-      callerProfile.temp_password_expires_at &&
-      Date.parse(String(callerProfile.temp_password_expires_at)) < Date.now()
-    ) {
+    if (!(Date.parse(String(callerProfile.temp_password_expires_at)) > Date.now())) {
       await supabaseAdmin
         .from('password_reset_requests')
         .update({ status: 'expired' })
@@ -293,25 +352,32 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    const limit = await enforceRateLimit([['password_change:' + caller.id, 8]]);
+    if (limit) return limit;
+    const proofClient = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+    const { data: proof, error: proofError } = await proofClient.auth.signInWithPassword({
+      email: callerProfile.email, password: currentPassword,
+    });
+    if (proofError || proof.user?.id !== caller.id || !proof.session) {
+      return jsonResponse({ error: 'Invalid temporary password' }, 401);
+    }
+
+    const { error: revokeError } = await supabaseAdmin.auth.admin.signOut(proof.session.access_token, 'global');
+    if (revokeError) {
+      return jsonResponse({ error: 'Could not revoke existing sessions. Try the password change again.' }, 503);
+    }
+
     const { error: authPwdErr } = await supabaseAdmin.auth.admin.updateUserById(caller.id, {
       password: newPassword,
     });
     if (authPwdErr) {
-      return jsonResponse({ error: authPwdErr.message }, 400);
-    }
-
-    // Revoke other active sessions for this user where supported by GoTrue
-    const callerJwt = authHeader.replace(/^Bearer\s+/i, '').trim();
-    if (callerJwt) {
-      try {
-        await supabaseAdmin.auth.admin.signOut(callerJwt, 'others');
-      } catch {
-        // Non-fatal if GoTrue version rejects scoped admin signOut
-      }
+      return jsonResponse({ error: 'The new password was rejected' }, 400);
     }
 
     const nowIso = new Date().toISOString();
-    let { data: updatedProfile, error: profileUpdateErr } = await supabaseAdmin
+    const { data: updatedProfile, error: profileUpdateErr } = await supabaseAdmin
       .from('users')
       .update({
         must_change_password: false,
@@ -319,27 +385,12 @@ Deno.serve(async (req: Request) => {
         temp_password_expires_at: null,
       })
       .eq('id', caller.id)
+      .eq('must_change_password', true)
+      .eq('temp_password_expires_at', callerProfile.temp_password_expires_at)
       .select(
         'id, email, mobile_number, display_name, role, status, is_active, must_change_password, password_reset_requested_at, temp_password_expires_at, created_at'
       )
       .single();
-
-    if (
-      profileUpdateErr &&
-      (profileUpdateErr.code === '42703' ||
-        /column .* does not exist/i.test(profileUpdateErr.message ?? ''))
-    ) {
-      const retry = await supabaseAdmin
-        .from('users')
-        .update({ must_change_password: false })
-        .eq('id', caller.id)
-        .select(
-          'id, email, mobile_number, display_name, role, status, is_active, must_change_password, created_at'
-        )
-        .single();
-      updatedProfile = retry.data;
-      profileUpdateErr = retry.error;
-    }
 
     if (profileUpdateErr) {
       return jsonResponse({ error: profileUpdateErr.message }, 500);
@@ -374,9 +425,9 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: countError.message }, 500);
     }
 
-    if ((approvedCount ?? 0) >= 100) {
+    if ((approvedCount ?? 0) >= 15) {
       return jsonResponse(
-        { error: 'SADify strictly enforces a maximum limit of 100 approved users' },
+        { error: 'SADify strictly enforces a maximum limit of 15 approved users' },
         400
       );
     }
@@ -605,16 +656,6 @@ Deno.serve(async (req: Request) => {
     const nowIso = new Date().toISOString();
     const expiresAtIso = new Date(Date.now() + expiryHours * 3600 * 1000).toISOString();
 
-    const { error: resetError } = await supabaseAdmin.auth.admin.updateUserById(targetUser.id, {
-      password: tempPassword,
-      email_confirm: true,
-      ban_duration: 'none',
-    });
-
-    if (resetError) {
-      return jsonResponse({ error: resetError.message }, 400);
-    }
-
     const { data: updatedMember, error: flagErr } = await supabaseAdmin
       .from('users')
       .update({
@@ -631,6 +672,17 @@ Deno.serve(async (req: Request) => {
     if (flagErr) {
       return jsonResponse({ error: flagErr.message }, 500);
     }
+
+    const { error: resetError } = await supabaseAdmin.auth.admin.updateUserById(targetUser.id, {
+      password: tempPassword,
+      email_confirm: true,
+      ban_duration: 'none',
+    });
+
+    if (resetError) {
+      return jsonResponse({ error: resetError.message }, 400);
+    }
+
 
     const { data: updatedRequest, error: reqUpdateErr } = await supabaseAdmin
       .from('password_reset_requests')
@@ -735,17 +787,7 @@ Deno.serve(async (req: Request) => {
     const nowIso = new Date().toISOString();
     const expiresAtIso = new Date(Date.now() + expiryHours * 3600 * 1000).toISOString();
 
-    const { error: resetError } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, {
-      password: tempPassword,
-      email_confirm: true,
-      ban_duration: 'none',
-    });
-
-    if (resetError) {
-      return jsonResponse({ error: resetError.message }, 400);
-    }
-
-    let { data: updatedMember, error: flagErr } = await supabaseAdmin
+    const { data: updatedMember, error: flagErr } = await supabaseAdmin
       .from('users')
       .update({
         must_change_password: true,
@@ -758,25 +800,20 @@ Deno.serve(async (req: Request) => {
       )
       .single();
 
-    if (
-      flagErr &&
-      (flagErr.code === '42703' || /column .* does not exist/i.test(flagErr.message ?? ''))
-    ) {
-      const retry = await supabaseAdmin
-        .from('users')
-        .update({ must_change_password: true })
-        .eq('id', targetUserId)
-        .select(
-          'id, email, mobile_number, display_name, role, status, is_active, must_change_password, created_at'
-        )
-        .single();
-      updatedMember = retry.data;
-      flagErr = retry.error;
-    }
-
     if (flagErr) {
       return jsonResponse({ error: flagErr.message }, 500);
     }
+
+    const { error: resetError } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, {
+      password: tempPassword,
+      email_confirm: true,
+      ban_duration: 'none',
+    });
+
+    if (resetError) {
+      return jsonResponse({ error: resetError.message }, 400);
+    }
+
 
     // Update pending reset request if one exists, otherwise insert an audit record (never store password)
     const { data: existingPending } = await supabaseAdmin

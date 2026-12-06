@@ -25,10 +25,10 @@ import {
 } from '../lib/nativeAudioBridge';
 
 export function ProfileScreen() {
-  const { user, isAdmin, logout } = useAuth();
+  const { user, isAdmin, isOfflineSession, logout } = useAuth();
   const { playlists } = useLibrary();
   const { favoriteIds, isPlaying, togglePlayPause } = usePlayer();
-  const { replace } = useNavigation();
+  const { navigate, replace } = useNavigation();
 
   const [isUnrestrictedBattery, setIsUnrestrictedBattery] = useState(false);
   const [notificationsGranted, setNotificationsGranted] = useState(true);
@@ -117,9 +117,15 @@ export function ProfileScreen() {
   return (
     <div className="space-y-5 px-4 pb-6 pt-4 md:px-6 lg:px-8">
       <header>
-        <h1 className="text-2xl font-bold tracking-tight text-text-primary">Profile</h1>
+        <h1 className="text-3xl font-extrabold tracking-tight md:text-5xl text-text-primary">Profile</h1>
         <p className="text-xs text-text-muted">Account & playback settings</p>
       </header>
+
+      {isAdmin && !isOfflineSession && (
+        <button type="button" className="nav-link max-w-sm border border-white/10 bg-bg-elevated" onClick={() => navigate('AdminDashboard')}>
+          <ShieldCheck aria-hidden /> Administration
+        </button>
+      )}
 
       {/* User Card */}
       <section className="flex items-center gap-4 rounded-3xl border border-white/5 bg-bg-elevated p-4">

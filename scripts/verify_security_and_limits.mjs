@@ -293,7 +293,7 @@ async function run() {
       !userCountErr &&
       statsRow &&
       Number(statsRow.max_songs_limit) === 5000 &&
-      (userCount ?? 0) <= 100;
+      (userCount ?? 0) <= 15;
 
     // Test duplicate file_hash rejection against an existing song (if any exist)
     let dupRejected = true;
@@ -323,7 +323,7 @@ async function run() {
     }
 
     // Test DB trigger quota enforcement non-destructively (exceeds max_storage_bytes)
-    const maxBytes = Number(statsRow?.max_storage_bytes ?? 10522669875);
+    const maxBytes = Number(statsRow?.max_storage_bytes ?? 9800000000);
     const { error: quotaTriggerErr } = await adminClient.from('songs').insert({
       title: 'Quota Overflow Probe',
       artist: 'Probe',
@@ -336,9 +336,9 @@ async function run() {
     const quotaRejected = Boolean(quotaTriggerErr);
 
     recordResult(
-      'Test 4: 100-User Cap, Duplicate Hash & Quota Trigger',
+      'Test 4: 15-User Cap, Duplicate Hash & Quota Trigger',
       Boolean(statsValid && dupRejected && quotaRejected),
-      `users=${userCount}/100, statsValid=${Boolean(statsValid)}, dupRejected=${dupRejected}, quotaTriggerRejected=${quotaRejected}`
+      `users=${userCount}/15, statsValid=${Boolean(statsValid)}, dupRejected=${dupRejected}, quotaTriggerRejected=${quotaRejected}`
     );
 
     // ------------------------------------------------------------------------

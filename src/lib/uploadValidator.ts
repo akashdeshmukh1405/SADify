@@ -1,21 +1,27 @@
 import type { StorageStats } from '../types';
 import { extractAudioMetadata, type ExtractedAudioMetadata } from './audioMetadata';
 import { isSupabaseConfigured, supabase } from './supabase';
+import type { Song } from '../types';
 
-export const ALLOWED_AUDIO_MIME_TYPES = new Set([
-  'audio/mpeg',
-  'audio/mp3',
-  'audio/mp4',
-  'audio/x-m4a',
-  'audio/aac',
-  'audio/ogg',
-  'audio/flac',
-  'audio/wav',
-  'audio/wave',
-  'audio/x-wav',
-]);
+const audioExtension = /\.(mp3|m4a|mp4|aac|ogg|opus|flac|wav|aif|aiff|wma)$/i;
+export function isAllowedAudioFile(file: File): boolean {
+  return audioExtension.test(file.name) || file.type.toLowerCase().startsWith('audio/');
+}
 
-const ALLOWED_AUDIO_EXTENSIONS = new Set(['mp3', 'm4a', 'aac', 'ogg', 'flac', 'wav']);
+export async function lookupImportHashes(hashes: string[], local: Song[]): Promise<Map<string, { id: string; title: string; audio_r2_key: string }>> {
+  const matches = new Map<string, { id: string; title: string; audio_r2_key: string }>(local.filter((song) => song.file_hash).map((song) => [song.file_hash, song]));
+  if (!isSupabaseConfigured) return matches;
+  for (let offset = 0; offset < hashes.length; offset += 50) {
+    const { data, error } = await supabase.from('songs').select('id, file_hash, title, audio_r2_key').in('file_hash', hashes.slice(offset, offset + 50));
+    if (error) throw new Error('Catalogue duplicate lookup failed. Try scanning again.');
+    for (const song of data ?? []) matches.set(song.file_hash, song);
+  }
+  return matches;
+}
+
+export function possibleDuplicateKey(title: string, artist: string): string {
+  return [title, artist].map((value) => value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')).join('\u0000');
+}
 
 export type ValidationItemStatus =
   | 'READY'
@@ -44,55 +50,6 @@ export interface BatchValidationResult {
   hasQuotaOverflow: boolean;
 }
 
-export function isAllowedAudioFile(file: File): boolean {
-  const mime = file.type.trim().toLowerCase();
-  if (mime && ALLOWED_AUDIO_MIME_TYPES.has(mime)) {
-    return true;
-  }
-
-  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-  if (!mime && ALLOWED_AUDIO_EXTENSIONS.has(ext)) {
-    return true;
-  }
-
-  // Some Windows/Android browsers report audio/mp4 or audio/x-flac variants
-  if (mime.startsWith('audio/') && ALLOWED_AUDIO_EXTENSIONS.has(ext)) {
-    return true;
-  }
-
-  return false;
-}
-
-async function fetchExistingHashes(
-  hashes: string[],
-  localHashes: string[]
-): Promise<Map<string, string>> {
-  const map = new Map<string, string>();
-  for (const h of localHashes) {
-    map.set(h, 'Existing Catalogue Track');
-  }
-
-  if (!isSupabaseConfigured || hashes.length === 0) {
-    return map;
-  }
-
-  const { data, error } = await supabase
-    .from('songs')
-    .select('file_hash, title')
-    .in('file_hash', hashes);
-
-  if (error) {
-    console.warn('[SADify] Duplicate hash lookup warning:', error.message);
-    return map;
-  }
-
-  for (const row of (data ?? []) as Array<{ file_hash: string; title: string }>) {
-    map.set(row.file_hash, row.title);
-  }
-
-  return map;
-}
-
 export async function validateUploadBatch(
   files: File[],
   currentStats: StorageStats,
@@ -107,7 +64,7 @@ export async function validateUploadBatch(
 
   for (let i = 0; i < files.length; i += 1) {
     const file = files[i];
-    const id = `${Date.now()}-${i}-${file.name}`;
+    const id = crypto.randomUUID();
 
     if (!isAllowedAudioFile(file)) {
       results.push({
@@ -120,7 +77,11 @@ export async function validateUploadBatch(
       continue;
     }
 
-    const metadata = await extractAudioMetadata(file);
+    let metadata: ExtractedAudioMetadata;
+    try { metadata = await extractAudioMetadata(file); } catch {
+      results.push({ id, file, status: 'INVALID_TYPE', reason: 'Unreadable audio file.', metadata: null });
+      continue;
+    }
     results.push({
       id,
       file,
@@ -133,10 +94,9 @@ export async function validateUploadBatch(
   const uniqueHashesToCheck = Array.from(
     new Set(extractedEntries.map((entry) => entry.metadata.fileHash))
   );
-  const dbHashMap = await fetchExistingHashes(
-    uniqueHashesToCheck,
-    options?.existingLocalHashes ?? []
-  );
+  const existing = await lookupImportHashes(uniqueHashesToCheck, []).catch(() => new Map());
+  const dbHashMap = new Map(options?.existingLocalHashes?.map((hash) => [hash, 'Existing Catalogue Track']) ?? []);
+  for (const [hash, entry] of existing) dbHashMap.set(hash, entry.title);
 
   const seenInBatch = new Set<string>();
   let cumulativeBytes = currentStats.total_bytes;

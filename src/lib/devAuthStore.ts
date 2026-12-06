@@ -86,7 +86,7 @@ export function registerDevPendingUser(input: {
 
 export function approveDevUser(userId: string): UserProfile | null {
   const approvedCount = devUsers.filter((u) => u.status === 'approved').length;
-  if (approvedCount >= 100) return null;
+  if (approvedCount >= 15) return null;
   const idx = devUsers.findIndex((u) => u.id === userId);
   if (idx < 0) return null;
   devUsers[idx] = { ...devUsers[idx], status: 'approved', is_active: true };

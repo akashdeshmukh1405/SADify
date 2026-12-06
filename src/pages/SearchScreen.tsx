@@ -1,29 +1,31 @@
+import { getSongMood, matchesSongClassification, songSearchText, SONG_MOODS, UPLOAD_LANGUAGES } from '../lib/songClassification';
 import { Search, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { SongRow } from '../components/common/SongRow';
 import { MyRequestsList } from '../components/songs/MyRequestsList';
 import { RequestSongBox } from '../components/songs/RequestSongBox';
 import { useLibrary } from '../context/LibraryContext';
 import { useNavigation } from '../context/NavigationContext';
-import { searchSongs } from '../lib/database';
-import { isSupabaseConfigured } from '../lib/supabase';
-import type { Song } from '../types';
 
-const LANGUAGE_CHIPS = ['All', 'Marathi', 'Hindi', 'Gujarati', 'English', 'Punjabi'] as const;
+const LANGUAGE_CHIPS = ['All', ...UPLOAD_LANGUAGES] as const;
+const moodChip = 'min-h-[38px] rounded-full border border-white/10 bg-bg-elevated px-3.5 text-xs font-semibold text-text-muted aria-pressed:border-accent-primary aria-pressed:bg-accent-primary aria-pressed:text-bg-primary';
 
 export function SearchScreen() {
-  const { songs } = useLibrary();
+  const { songs, loading } = useLibrary();
   const {
     selectedGenreFilter,
+    selectedMoodFilter,
+    setSelectedMoodFilter,
     selectedLanguageFilter,
     setSelectedGenreFilter,
     setSelectedLanguageFilter,
   } = useNavigation();
 
   const [query, setQuery] = useState('');
-  const [remoteResults, setRemoteResults] = useState<Song[] | null>(null);
-  const [searching, setSearching] = useState(false);
-
+  const moods = useMemo(() => {
+    const present = new Set(songs.map(getSongMood));
+    return SONG_MOODS.filter((mood) => present.has(mood));
+  }, [songs]);
   const activeGenre = selectedGenreFilter;
   const activeLanguage = selectedLanguageFilter;
 
@@ -32,66 +34,16 @@ export function SearchScreen() {
     [songs]
   );
 
-  useEffect(() => {
-    if (!isSupabaseConfigured) {
-      return;
-    }
-
-    const trimmed = query.trim();
-    if (!trimmed && !activeGenre && !activeLanguage) {
-      setRemoteResults(null);
-      setSearching(false);
-      return;
-    }
-
-    let cancelled = false;
-    setSearching(true);
-    const timer = window.setTimeout(() => {
-      void searchSongs(trimmed, activeGenre, activeLanguage)
-        .then((rows) => {
-          if (!cancelled) setRemoteResults(rows);
-        })
-        .catch((err) => {
-          console.error('[SADify] Search query failed:', err);
-          if (!cancelled) setRemoteResults(null);
-        })
-        .finally(() => {
-          if (!cancelled) setSearching(false);
-        });
-    }, 180);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [query, activeGenre, activeLanguage]);
-
-  const localFilteredSongs = useMemo(() => {
+  const displayedSongs = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return songs.filter((song) => {
-      const lang = (song.language || 'Hindi').toLowerCase();
-      if (activeLanguage && lang !== activeLanguage.toLowerCase()) return false;
-      if (activeGenre && song.genre !== activeGenre) return false;
-      if (!q) return true;
-      return (
-        song.title.toLowerCase().includes(q) ||
-        song.artist.toLowerCase().includes(q) ||
-        song.album.toLowerCase().includes(q) ||
-        lang.includes(q) ||
-        song.genre.toLowerCase().includes(q)
-      );
-    });
-  }, [songs, query, activeGenre, activeLanguage]);
-
-  const displayedSongs =
-    isSupabaseConfigured && (query.trim() || activeGenre || activeLanguage) && remoteResults !== null
-      ? remoteResults
-      : localFilteredSongs;
+    return songs.filter((song) => matchesSongClassification(song, activeLanguage, selectedMoodFilter) &&
+      (!activeGenre || song.genre === activeGenre) && (!q || songSearchText(song).includes(q)));
+  }, [songs, query, activeGenre, activeLanguage, selectedMoodFilter]);
 
   return (
     <div className="space-y-4 px-4 pb-6 pt-4 md:px-6 lg:px-8">
       <header>
-        <h1 className="text-2xl font-bold tracking-tight text-text-primary">Search</h1>
+        <h1 className="text-3xl font-extrabold tracking-tight text-text-primary md:text-5xl">Search</h1>
         <p className="text-xs text-text-muted">
           Find songs by title, artist, album, language, or mood
         </p>
@@ -108,12 +60,13 @@ export function SearchScreen() {
           aria-label="Search songs"
           className="w-full bg-transparent text-sm text-text-primary placeholder:text-text-muted/60 focus:outline-none"
         />
-        {(query || activeGenre || activeLanguage) && (
+        {(query || activeGenre || activeLanguage || selectedMoodFilter) && (
           <button
             type="button"
             onClick={() => {
               setQuery('');
               setSelectedGenreFilter(null);
+              setSelectedMoodFilter(null);
               setSelectedLanguageFilter(null);
             }}
             aria-label="Clear search and filters"
@@ -147,9 +100,16 @@ export function SearchScreen() {
         })}
       </div>
 
-      {/* Genre Filter Chips */}
+      {moods.length > 0 && <div aria-label="Mood" role="group" className="flex flex-wrap gap-2">
+        <button type="button" className={moodChip} aria-pressed={!selectedMoodFilter} onClick={() => setSelectedMoodFilter(null)}>All Moods</button>
+        {moods.map((mood) => <button key={mood} type="button" className={moodChip} aria-pressed={selectedMoodFilter === mood}
+          onClick={() => setSelectedMoodFilter(selectedMoodFilter === mood ? null : mood)}>{mood}</button>)}
+      </div>}
+      {/* Musical genre filters */}
       {genres.length > 0 && (
-        <div className="flex flex-wrap gap-2">
+        <details open={activeGenre ? true : undefined}>
+        <summary className="cursor-pointer text-xs text-text-muted">Musical genre</summary>
+        <div className="mt-2 flex flex-wrap gap-2">
           <button
             type="button"
             onClick={() => setSelectedGenreFilter(null)}
@@ -159,7 +119,7 @@ export function SearchScreen() {
                 : 'border-white/10 bg-bg-elevated text-text-muted hover:text-text-primary'
             }`}
           >
-            All Moods
+            All Genres
           </button>
           {genres.map((genre) => {
             const active = activeGenre === genre;
@@ -179,12 +139,13 @@ export function SearchScreen() {
             );
           })}
         </div>
+        </details>
       )}
 
       {/* Filtered Results */}
       <div className="space-y-2">
         <p className="text-xs font-medium text-text-muted">
-          {searching
+          {loading
             ? 'Searching catalogue...'
             : `${displayedSongs.length} ${displayedSongs.length === 1 ? 'track' : 'tracks'} found`}
         </p>

@@ -8,164 +8,80 @@ import type { Song } from '../../types';
 
 export interface AlbumCoverProps {
   song: Pick<Song, 'title' | 'cover_url' | 'cover_r2_key' | 'artwork_gradient'> & { id?: string };
-  size?: 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'sm' | 'md' | 'lg' | 'xl' | 'square';
   className?: string;
+  offlineOnly?: boolean;
 }
 
-const SIZE_CLASSES: Record<NonNullable<AlbumCoverProps['size']>, string> = {
-  sm: 'h-11 w-11 rounded-xl',
-  md: 'h-14 w-14 rounded-2xl',
+const sizeClass = {
+  sm: 'h-11 w-11 rounded-lg',
+  md: 'h-14 w-14 rounded-xl',
   lg: 'h-32 w-32 rounded-2xl',
   xl: 'h-64 w-64 rounded-3xl',
+  square: 'aspect-square w-full rounded-xl',
 };
 
-const ICON_CLASSES: Record<NonNullable<AlbumCoverProps['size']>, string> = {
-  sm: 'h-5 w-5',
-  md: 'h-6 w-6',
-  lg: 'h-10 w-10',
-  xl: 'h-20 w-20',
-};
-
-const DETERMINISTIC_GRADIENTS = [
-  'from-emerald-500/35 via-teal-500/20 to-bg-surface',
-  'from-indigo-500/35 via-sky-500/20 to-bg-surface',
-  'from-rose-500/35 via-amber-500/20 to-bg-surface',
-  'from-violet-500/35 via-fuchsia-500/20 to-bg-surface',
-  'from-cyan-500/35 via-emerald-500/20 to-bg-surface',
+const tones = [
+  'from-[#28493a] to-[#14271e]',
+  'from-[#293e4a] to-[#14242c]',
+  'from-[#473b30] to-[#231f1b]',
+  'from-[#3b3447] to-[#211d2a]',
+  'from-[#224750] to-[#16292d]',
 ];
 
-function pickDeterministicGradient(title: string): string {
+function coverTone(title: string) {
   let hash = 0;
-  for (let i = 0; i < title.length; i += 1) {
-    hash = (hash * 31 + title.charCodeAt(i)) | 0;
-  }
-  return DETERMINISTIC_GRADIENTS[Math.abs(hash) % DETERMINISTIC_GRADIENTS.length];
+  for (let i = 0; i < title.length; i++) hash = (hash * 31 + title.charCodeAt(i)) | 0;
+  return tones[Math.abs(hash) % tones.length];
 }
 
-export function AlbumCover({ song, size = 'sm', className = '' }: AlbumCoverProps) {
-  const { user } = useAuth();
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const [inView, setInView] = useState(
-    () => typeof IntersectionObserver === 'undefined'
-  );
-  const [resolvedUrl, setResolvedUrl] = useState<string | null>(
-    () =>
-      (song.id ? peekOfflineCoverUrl(user?.id, song.id) : null) ||
-      song.cover_url ||
-      getPeekCachedCoverUrl(song.cover_r2_key)
-  );
-  const [imgLoaded, setImgLoaded] = useState(false);
-  const [imgError, setImgError] = useState(false);
+export function AlbumCover({ song, size = 'sm', className = '', offlineOnly = false }: AlbumCoverProps) {
+  const { user, isOfflineSession } = useAuth();
+  const owner = user?.id;
+  const offline = offlineOnly || isOfflineSession || (typeof navigator !== 'undefined' && !navigator.onLine);
+  const identity = [owner, song.id, song.cover_r2_key, song.cover_url, offline].join('|');
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [inView, setInView] = useState(() => typeof IntersectionObserver === 'undefined');
+  const [resolved, setResolved] = useState<{ identity: string; url: string } | null>(null);
+  const [failedUrl, setFailedUrl] = useState('');
+  const immediate = (owner && song.id ? peekOfflineCoverUrl(owner, song.id) : null) ||
+    (!offline ? song.cover_url || getPeekCachedCoverUrl(song.cover_r2_key) : null);
+  const src = resolved?.identity === identity ? resolved.url : immediate;
 
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setInView(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: '120px' }
-    );
-
-    observer.observe(el);
+    if (!ref.current || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setInView(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: '120px' });
+    observer.observe(ref.current);
     return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
-    setImgError(false);
-
-    if (song.id) {
-      const offlineCover = peekOfflineCoverUrl(user?.id, song.id);
-      if (offlineCover) {
-        setResolvedUrl(offlineCover);
-        return;
-      }
-    }
-
-    if (song.cover_url) {
-      setResolvedUrl(song.cover_url);
-      return;
-    }
-
-    const peeked = getPeekCachedCoverUrl(song.cover_r2_key);
-    if (peeked) {
-      setResolvedUrl(peeked);
-      return;
-    }
-
     if (!inView) return;
-
-    let cancelled = false;
-    const resolveAsync = async () => {
-      if (song.id && user?.id) {
-        const local = await resolveOfflineMediaUrls(user.id, song.id);
-        if (!cancelled && local.coverUrl) {
-          const displayUrl = Capacitor.isNativePlatform()
-            ? Capacitor.convertFileSrc(local.coverUrl)
-            : local.coverUrl;
-          setResolvedUrl(displayUrl);
-          return;
-        }
+    let active = true;
+    void (async () => {
+      const local = owner && song.id ? await resolveOfflineMediaUrls(owner, song.id) : null;
+      const coverUrl = local?.coverUrl;
+      if (!active) return;
+      if (coverUrl) {
+        setResolved({ identity, url: Capacitor.isNativePlatform() ? Capacitor.convertFileSrc(coverUrl) : coverUrl });
+      } else if (!offline && !immediate && song.cover_r2_key) {
+        const remote = await getCachedCoverUrl(song.cover_r2_key);
+        if (active && remote) setResolved({ identity, url: remote });
       }
-
-      if (!song.cover_r2_key) {
-        if (!cancelled) setResolvedUrl(null);
-        return;
-      }
-
-      const url = await getCachedCoverUrl(song.cover_r2_key);
-      if (!cancelled && url) {
-        setResolvedUrl(url);
-      }
-    };
-
-    void resolveAsync();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [song.id, song.cover_url, song.cover_r2_key, inView, user?.id]);
-
-  const gradient = song.artwork_gradient ?? pickDeterministicGradient(song.title);
-  const shouldShowImage = Boolean(resolvedUrl) && !imgError;
-  const isResolvingUrl = Boolean(song.cover_r2_key) && !resolvedUrl && !imgError;
+    })().catch(() => undefined);
+    return () => { active = false; };
+  }, [inView, owner, song.id, song.cover_r2_key, identity, offline, immediate]);
 
   return (
-    <div
-      ref={containerRef}
-      className={`relative shrink-0 overflow-hidden border border-white/10 bg-gradient-to-br ${gradient} ${SIZE_CLASSES[size]} ${className}`}
-    >
-      {/* Fallback icon */}
-      <div className="flex h-full w-full items-center justify-center">
-        <Music2 className={`text-text-primary/80 ${ICON_CLASSES[size]}`} />
-      </div>
-
-      {/* Shimmer skeleton while presigned cover URL or image bytes load */}
-      {(isResolvingUrl || (shouldShowImage && !imgLoaded)) && (
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 animate-pulse bg-gradient-to-r from-bg-elevated via-bg-surface to-bg-elevated"
-        />
-      )}
-
-      {shouldShowImage && (
-        <img
-          src={resolvedUrl!}
-          alt={song.title}
-          loading="lazy"
-          onLoad={() => setImgLoaded(true)}
-          onError={() => setImgError(true)}
-          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${
-            imgLoaded ? 'opacity-100' : 'opacity-0'
-          }`}
-        />
-      )}
+    <div ref={ref} className={'relative grid shrink-0 place-items-center overflow-hidden bg-gradient-to-br ' + (song.artwork_gradient ?? coverTone(song.title)) + ' ' + sizeClass[size] + ' ' + className}>
+      <Music2 className={size === 'sm' || size === 'md' ? 'h-5 w-5 text-white/50' : 'h-[22%] w-[22%] text-white/45'} aria-hidden />
+      {src && failedUrl !== src && <img key={src} src={src} alt="" loading={size === 'xl' ? 'eager' : 'lazy'} decoding="async"
+        onError={() => setFailedUrl(src)} className="absolute inset-0 h-full w-full object-cover" />}
     </div>
   );
 }

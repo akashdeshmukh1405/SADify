@@ -6,17 +6,17 @@ export default {
     extend: {
       colors: {
         bg: {
-          primary: '#0B0D12',
-          elevated: '#141821',
-          surface: '#1E2433',
+          primary: '#080B0A',
+          elevated: '#101813',
+          surface: '#1A251E',
         },
         accent: {
-          primary: '#10B981',
-          secondary: '#6366F1',
+          primary: '#43E3A5',
+          secondary: '#397F6C',
         },
         text: {
-          primary: '#F8FAFC',
-          muted: '#94A3B8',
+          primary: '#F1F7F2',
+          muted: '#A6B5AA',
         },
       },
       fontFamily: {

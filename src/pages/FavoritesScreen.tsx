@@ -30,7 +30,7 @@ export function FavoritesScreen() {
     <div className="space-y-4 px-4 pb-6 pt-4 md:px-6 lg:px-8">
       <header className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-text-primary">Favorites</h1>
+          <h1 className="text-3xl font-extrabold tracking-tight md:text-5xl text-text-primary">Favorites</h1>
           <p className="text-xs text-text-muted">Your liked tracks</p>
         </div>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-bg-elevated px-3 py-1 text-xs font-semibold text-accent-primary">
@@ -47,7 +47,7 @@ export function FavoritesScreen() {
           type="button"
           disabled={favoriteSongs.length === 0}
           onClick={() => void handlePlayAll(false)}
-          className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#10B981] px-4 text-sm font-semibold text-[#0B0D12] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-accent-primary px-4 text-sm font-semibold text-bg-primary transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Play className="h-4 w-4 fill-current" />
           Play All
@@ -57,7 +57,7 @@ export function FavoritesScreen() {
           type="button"
           disabled={favoriteSongs.length === 0}
           onClick={() => void handlePlayAll(true)}
-          className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl border border-[#10B981]/40 bg-[#10B981]/15 px-4 text-sm font-semibold text-[#10B981] transition-colors hover:bg-[#10B981]/25 disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl border border-accent-primary/40 bg-accent-primary/15 px-4 text-sm font-semibold text-accent-primary transition-colors hover:bg-accent-primary/25 disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Shuffle className="h-4 w-4" />
           Shuffle

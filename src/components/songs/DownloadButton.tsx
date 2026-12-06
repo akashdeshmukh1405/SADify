@@ -7,9 +7,10 @@ interface DownloadButtonProps {
   song: Song;
   size?: 'sm' | 'md';
   className?: string;
+  offline?: boolean;
 }
 
-export function DownloadButton({ song, size = 'sm', className = '' }: DownloadButtonProps) {
+export function DownloadButton({ song, size = 'sm', className = '', offline = false }: DownloadButtonProps) {
   const {
     getDownloadState,
     downloadSong,
@@ -89,6 +90,8 @@ export function DownloadButton({ song, size = 'sm', className = '' }: DownloadBu
       </button>
     );
   }
+
+  if (offline && state.status !== 'downloaded') return null;
 
   if (state.status === 'failed') {
     return (

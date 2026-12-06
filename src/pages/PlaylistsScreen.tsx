@@ -1,3 +1,4 @@
+import { getSongLanguage, getSongMood, SONG_MOODS, UPLOAD_LANGUAGES, songSearchText } from '../lib/songClassification';
 import { useMemo, useState } from 'react';
 import {
   Check,
@@ -22,11 +23,10 @@ import { DownloadButton } from '../components/songs/DownloadButton';
 import { useAuth } from '../context/AuthContext';
 import { useDownloads } from '../context/DownloadContext';
 import { useLibrary } from '../context/LibraryContext';
+import { useNavigation } from '../context/NavigationContext';
 import { usePlayer } from '../context/PlayerContext';
 import { formatDuration } from '../lib/format';
 import {
-  SONG_GENRES,
-  SONG_LANGUAGES,
   type Playlist,
   type Song,
 } from '../types';
@@ -93,8 +93,8 @@ function computeCustomMix(
 
       const songAttr =
         rule.field === 'language'
-          ? (song.language || 'Hindi').toLowerCase()
-          : (song.genre || 'General').toLowerCase();
+          ? getSongLanguage(song).toLowerCase()
+          : getSongMood(song).toLowerCase();
 
       if (songAttr === rule.value.toLowerCase()) {
         usedIds.add(song.id);
@@ -129,7 +129,8 @@ export function PlaylistsScreen() {
   const { isDownloaded, downloadPlaylist } = useDownloads();
   const { playSong } = usePlayer();
 
-  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
+  const { initialPlaylistId } = useNavigation();
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(initialPlaylistId);
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showRenameModal, setShowRenameModal] = useState<Playlist | null>(null);
@@ -180,17 +181,17 @@ export function PlaylistsScreen() {
       if (existing.has(song.id)) return false;
 
       if (pickerLanguage !== 'All') {
-        const lang = (song.language || 'Hindi').toLowerCase();
+        const lang = getSongLanguage(song).toLowerCase();
         if (lang !== pickerLanguage.toLowerCase()) return false;
       }
 
       if (pickerGenre !== 'All') {
-        const genre = (song.genre || 'General').toLowerCase();
+        const genre = getSongMood(song).toLowerCase();
         if (genre !== pickerGenre.toLowerCase()) return false;
       }
 
       if (q) {
-        const haystack = `${song.title} ${song.artist} ${song.album ?? ''} ${song.language ?? ''} ${song.genre ?? ''}`.toLowerCase();
+        const haystack = songSearchText(song);
         if (!haystack.includes(q)) return false;
       }
 
@@ -332,7 +333,7 @@ export function PlaylistsScreen() {
       {
         id: `rule-${Date.now()}-${nextIdx}`,
         field: 'language',
-        value: SONG_LANGUAGES[nextIdx % SONG_LANGUAGES.length],
+        value: UPLOAD_LANGUAGES[nextIdx % UPLOAD_LANGUAGES.length],
         count: 2,
       },
     ]);
@@ -349,7 +350,7 @@ export function PlaylistsScreen() {
         const nextField = patch.field ?? rule.field;
         let nextValue = patch.value ?? rule.value;
         if (patch.field && patch.field !== rule.field && patch.value === undefined) {
-          nextValue = nextField === 'language' ? SONG_LANGUAGES[0] : SONG_GENRES[0];
+          nextValue = nextField === 'language' ? UPLOAD_LANGUAGES[0] : SONG_MOODS[0];
         }
         return {
           ...rule,
@@ -405,23 +406,23 @@ export function PlaylistsScreen() {
           <button
             type="button"
             onClick={() => setSelectedPlaylistId(null)}
-            className="mb-4 inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#242B3D] bg-[#141821] px-3 text-xs font-medium text-[#9CA3AF] hover:text-white"
+            className="mb-4 inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#242B3D] bg-bg-elevated px-3 text-xs font-medium text-text-muted hover:text-white"
           >
             <ChevronLeft className="h-4 w-4" />
             All Playlists
           </button>
 
-          <div className="mb-5 rounded-2xl border border-[#242B3D] bg-[#141821] p-5">
+          <div className="mb-5 rounded-2xl border border-[#242B3D] bg-bg-elevated p-5">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0 flex-1">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#10B981]">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-accent-primary">
                   Personal Playlist
                 </p>
                 <h1 className="mt-1 truncate text-2xl font-bold text-white">
                   {activePlaylist.name}
                 </h1>
                 {activePlaylist.description && (
-                  <p className="mt-1 text-sm text-[#9CA3AF]">{activePlaylist.description}</p>
+                  <p className="mt-1 text-sm text-text-muted">{activePlaylist.description}</p>
                 )}
                 <p className="mt-2 text-xs text-[#6B7280]">
                   {activePlaylistSongs.length}{' '}
@@ -456,7 +457,7 @@ export function PlaylistsScreen() {
                       void playSong(activePlaylistSongs[0], activePlaylistSongs);
                     }
                   }}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#10B981] px-4 text-sm font-semibold text-[#0B0D12] disabled:opacity-40"
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-accent-primary px-4 text-sm font-semibold text-bg-primary disabled:opacity-40"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   Play
@@ -465,7 +466,7 @@ export function PlaylistsScreen() {
                   <button
                     type="button"
                     onClick={() => void downloadPlaylist(activePlaylistSongs)}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#10B981]/40 bg-[#10B981]/15 px-3.5 text-sm font-semibold text-[#10B981] hover:bg-[#10B981]/25"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-accent-primary/40 bg-accent-primary/15 px-3.5 text-sm font-semibold text-accent-primary hover:bg-accent-primary/25"
                   >
                     <Download className="h-4 w-4" />
                     Download Playlist
@@ -474,16 +475,16 @@ export function PlaylistsScreen() {
                 <button
                   type="button"
                   onClick={openAddSongsModal}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#242B3D] bg-[#1E2433] px-3.5 text-sm font-medium text-white hover:border-[#10B981]/50"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#242B3D] bg-bg-surface px-3.5 text-sm font-medium text-white hover:border-accent-primary/50"
                 >
-                  <Plus className="h-4 w-4 text-[#10B981]" />
+                  <Plus className="h-4 w-4 text-accent-primary" />
                   Add Songs
                 </button>
                 <button
                   type="button"
                   onClick={() => openRenameModal(activePlaylist)}
                   aria-label="Rename playlist"
-                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-[#242B3D] bg-[#0B0D12] text-[#9CA3AF] hover:text-white"
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-[#242B3D] bg-bg-primary text-text-muted hover:text-white"
                 >
                   <Pencil className="h-4 w-4" />
                 </button>
@@ -492,7 +493,7 @@ export function PlaylistsScreen() {
                   disabled={submitting}
                   onClick={() => void handleDeletePlaylist(activePlaylist)}
                   aria-label="Delete playlist"
-                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-[#242B3D] bg-[#0B0D12] text-[#EF4444] hover:bg-[#EF4444]/10 disabled:opacity-50"
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-[#242B3D] bg-bg-primary text-[#EF4444] hover:bg-[#EF4444]/10 disabled:opacity-50"
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
@@ -507,15 +508,15 @@ export function PlaylistsScreen() {
           )}
 
           {activePlaylistSongs.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-[#242B3D] bg-[#141821] px-6 py-10 text-center">
+            <div className="rounded-2xl border border-dashed border-[#242B3D] bg-bg-elevated px-6 py-10 text-center">
               <p className="text-sm font-medium text-white">This playlist is empty</p>
-              <p className="mt-1 text-xs text-[#9CA3AF]">
+              <p className="mt-1 text-xs text-text-muted">
                 Pick Marathi, Hindi, Gujarati, English, or mood tracks together in one mix.
               </p>
               <button
                 type="button"
                 onClick={openAddSongsModal}
-                className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#10B981] px-4 text-sm font-semibold text-[#0B0D12]"
+                className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-accent-primary px-4 text-sm font-semibold text-bg-primary"
               >
                 <Plus className="h-4 w-4" />
                 Add Songs to Mix
@@ -555,8 +556,8 @@ export function PlaylistsScreen() {
                     onDragEnd={() => setDraggingIdx(null)}
                     className={`flex items-center gap-2 rounded-xl border px-3 py-2 transition-colors ${
                       draggingIdx === idx
-                        ? 'border-[#10B981]/60 bg-[#10B981]/10'
-                        : 'border-[#242B3D]/60 bg-[#141821]'
+                        ? 'border-accent-primary/60 bg-accent-primary/10'
+                        : 'border-[#242B3D]/60 bg-bg-elevated'
                     }`}
                   >
                     <GripVertical
@@ -575,12 +576,12 @@ export function PlaylistsScreen() {
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-semibold text-white">{song.title}</p>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-xs text-[#9CA3AF]">{song.artist}</span>
-                          <span className="rounded-md bg-[#10B981]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#6EE7B7]">
-                            {song.language || 'Hindi'}
+                          <span className="truncate text-xs text-text-muted">{song.artist}</span>
+                          <span className="rounded-md bg-accent-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-[#6EE7B7]">
+                            {getSongLanguage(song)}
                           </span>
-                          <span className="rounded-md bg-[#1E2433] px-1.5 py-0.5 text-[10px] font-medium text-[#9CA3AF]">
-                            {song.genre || 'General'}
+                          <span className="rounded-md bg-bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                            {getSongMood(song)}
                           </span>
                         </div>
                       </div>
@@ -596,7 +597,7 @@ export function PlaylistsScreen() {
                           onClick={() => moveSong(idx, idx - 1)}
                           aria-label={`Move ${song.title} up in playlist`}
                           title="Move up"
-                          className="inline-flex min-h-[36px] min-w-[32px] items-center justify-center rounded-lg text-[#9CA3AF] hover:bg-[#1E2433] hover:text-white disabled:opacity-30"
+                          className="inline-flex min-h-[36px] min-w-[32px] items-center justify-center rounded-lg text-text-muted hover:bg-bg-surface hover:text-white disabled:opacity-30"
                         >
                           <ChevronUp className="h-4 w-4" />
                         </button>
@@ -606,7 +607,7 @@ export function PlaylistsScreen() {
                           onClick={() => moveSong(idx, idx + 1)}
                           aria-label={`Move ${song.title} down in playlist`}
                           title="Move down"
-                          className="inline-flex min-h-[36px] min-w-[32px] items-center justify-center rounded-lg text-[#9CA3AF] hover:bg-[#1E2433] hover:text-white disabled:opacity-30"
+                          className="inline-flex min-h-[36px] min-w-[32px] items-center justify-center rounded-lg text-text-muted hover:bg-bg-surface hover:text-white disabled:opacity-30"
                         >
                           <ChevronDown className="h-4 w-4" />
                         </button>
@@ -617,7 +618,7 @@ export function PlaylistsScreen() {
                       type="button"
                       onClick={() => void removeSongFromPlaylist(activePlaylist.id, song.id)}
                       aria-label={`Remove ${song.title} from playlist`}
-                      className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-[#6B7280] hover:bg-[#1E2433] hover:text-[#EF4444]"
+                      className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-[#6B7280] hover:bg-bg-surface hover:text-[#EF4444]"
                     >
                       <X className="h-4 w-4" />
                     </button>
@@ -632,7 +633,7 @@ export function PlaylistsScreen() {
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-xl font-bold text-white">Your Playlists & Mixes</h1>
-              <p className="mt-0.5 text-xs text-[#9CA3AF]">
+              <p className="mt-0.5 text-xs text-text-muted">
                 Create personal multi-language playlists or generate a smart custom mix in one tap
               </p>
               {pendingPlaylistSyncCount > 0 && (
@@ -654,7 +655,7 @@ export function PlaylistsScreen() {
               <button
                 type="button"
                 onClick={openCreateModal}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#10B981] px-4 text-sm font-semibold text-[#0B0D12]"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-accent-primary px-4 text-sm font-semibold text-bg-primary"
               >
                 <Plus className="h-4 w-4" />
                 New Playlist
@@ -663,12 +664,12 @@ export function PlaylistsScreen() {
           </div>
 
           {playlists.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-[#242B3D] bg-[#141821] px-6 py-12 text-center">
-              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#1E2433] text-[#10B981]">
+            <div className="rounded-2xl border border-dashed border-[#242B3D] bg-bg-elevated px-6 py-12 text-center">
+              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-bg-surface text-accent-primary">
                 <ListMusic className="h-6 w-6" />
               </div>
               <h2 className="text-sm font-semibold text-white">No playlists yet</h2>
-              <p className="mx-auto mt-1 max-w-sm text-xs text-[#9CA3AF]">
+              <p className="mx-auto mt-1 max-w-sm text-xs text-text-muted">
                 Build a custom multi-language mix (e.g. 3 Marathi + 2 Romantic + 1 Gujarati) or start an empty playlist.
               </p>
               <div className="mt-5 flex flex-wrap justify-center gap-2.5">
@@ -683,7 +684,7 @@ export function PlaylistsScreen() {
                 <button
                   type="button"
                   onClick={openCreateModal}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#10B981] px-4 text-sm font-semibold text-[#0B0D12]"
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-accent-primary px-4 text-sm font-semibold text-bg-primary"
                 >
                   <Plus className="h-4 w-4" />
                   New Playlist
@@ -698,7 +699,7 @@ export function PlaylistsScreen() {
                 return (
                   <div
                     key={playlist.id}
-                    className="flex items-center gap-3.5 rounded-2xl border border-[#242B3D] bg-[#141821] p-3.5 transition hover:border-[#10B981]/40"
+                    className="flex items-center gap-3.5 rounded-2xl border border-[#242B3D] bg-bg-elevated p-3.5 transition hover:border-accent-primary/40"
                   >
                     <button
                       type="button"
@@ -708,13 +709,13 @@ export function PlaylistsScreen() {
                       {firstSong ? (
                         <ArtworkTile song={firstSong} size="md" />
                       ) : (
-                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#1E2433] text-[#10B981]">
+                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-bg-surface text-accent-primary">
                           <ListMusic className="h-5 w-5" />
                         </div>
                       )}
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-semibold text-white">{playlist.name}</p>
-                        <p className="truncate text-xs text-[#9CA3AF]">
+                        <p className="truncate text-xs text-text-muted">
                           {count} {count === 1 ? 'song' : 'songs'}
                           {playlist.description ? ` • ${playlist.description}` : ''}
                         </p>
@@ -724,7 +725,7 @@ export function PlaylistsScreen() {
                       type="button"
                       onClick={() => openRenameModal(playlist)}
                       aria-label={`Edit ${playlist.name}`}
-                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#9CA3AF] hover:bg-[#1E2433] hover:text-white"
+                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-text-muted hover:bg-bg-surface hover:text-white"
                     >
                       <Pencil className="h-4 w-4" />
                     </button>
@@ -739,7 +740,7 @@ export function PlaylistsScreen() {
       {/* Create / Rename Playlist Modal */}
       {(showCreateModal || showRenameModal) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-[#242B3D] bg-[#141821] p-5 shadow-2xl">
+          <div className="w-full max-w-md rounded-2xl border border-[#242B3D] bg-bg-elevated p-5 shadow-2xl">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-lg font-bold text-white">
                 {showRenameModal ? 'Edit Playlist' : 'Create Playlist'}
@@ -750,7 +751,7 @@ export function PlaylistsScreen() {
                   setShowCreateModal(false);
                   setShowRenameModal(null);
                 }}
-                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-[#9CA3AF] hover:text-white"
+                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-text-muted hover:text-white"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -769,7 +770,7 @@ export function PlaylistsScreen() {
               className="space-y-4"
             >
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#9CA3AF]">
+                <label className="mb-1.5 block text-xs font-medium text-text-muted">
                   Playlist Name
                 </label>
                 <input
@@ -778,12 +779,12 @@ export function PlaylistsScreen() {
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder="e.g. Roadtrip Marathi + Hindi"
-                  className="h-11 w-full rounded-xl border border-[#242B3D] bg-[#0B0D12] px-3.5 text-sm text-white placeholder-[#6B7280] outline-none focus:border-[#10B981]"
+                  className="h-11 w-full rounded-xl border border-[#242B3D] bg-bg-primary px-3.5 text-sm text-white placeholder-[#6B7280] outline-none focus:border-accent-primary"
                 />
               </div>
 
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#9CA3AF]">
+                <label className="mb-1.5 block text-xs font-medium text-text-muted">
                   Description (optional)
                 </label>
                 <textarea
@@ -791,7 +792,7 @@ export function PlaylistsScreen() {
                   value={formDescription}
                   onChange={(e) => setFormDescription(e.target.value)}
                   placeholder="Notes or mood for this playlist..."
-                  className="w-full rounded-xl border border-[#242B3D] bg-[#0B0D12] p-3 text-sm text-white placeholder-[#6B7280] outline-none focus:border-[#10B981]"
+                  className="w-full rounded-xl border border-[#242B3D] bg-bg-primary p-3 text-sm text-white placeholder-[#6B7280] outline-none focus:border-accent-primary"
                 />
               </div>
 
@@ -802,14 +803,14 @@ export function PlaylistsScreen() {
                     setShowCreateModal(false);
                     setShowRenameModal(null);
                   }}
-                  className="min-h-[44px] rounded-xl border border-[#242B3D] px-4 text-sm font-medium text-[#9CA3AF] hover:text-white"
+                  className="min-h-[44px] rounded-xl border border-[#242B3D] px-4 text-sm font-medium text-text-muted hover:text-white"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={submitting || !formName.trim()}
-                  className="min-h-[44px] rounded-xl bg-[#10B981] px-5 text-sm font-semibold text-[#0B0D12] disabled:opacity-50"
+                  className="min-h-[44px] rounded-xl bg-accent-primary px-5 text-sm font-semibold text-bg-primary disabled:opacity-50"
                 >
                   {submitting ? 'Saving...' : showRenameModal ? 'Save Changes' : 'Create'}
                 </button>
@@ -822,20 +823,20 @@ export function PlaylistsScreen() {
       {/* Manual Multi-Language Add Songs Picker Modal */}
       {showAddSongsModal && activePlaylist && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-2xl border border-[#242B3D] bg-[#141821] p-5 shadow-2xl">
+          <div className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-2xl border border-[#242B3D] bg-bg-elevated p-5 shadow-2xl">
             <div className="mb-3 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <h2 className="truncate text-lg font-bold text-white">
                   Add Songs to {activePlaylist.name}
                 </h2>
-                <p className="text-xs text-[#9CA3AF]">
+                <p className="text-xs text-text-muted">
                   Filter across languages & moods and check multiple tracks to build your mix
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowAddSongsModal(false)}
-                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-[#9CA3AF] hover:text-white"
+                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-text-muted hover:text-white"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -855,7 +856,7 @@ export function PlaylistsScreen() {
                 value={pickerSearch}
                 onChange={(e) => setPickerSearch(e.target.value)}
                 placeholder="Search title, artist, language, or mood..."
-                className="h-11 w-full rounded-xl border border-[#242B3D] bg-[#0B0D12] pl-10 pr-4 text-sm text-white placeholder-[#6B7280] outline-none focus:border-[#10B981]"
+                className="h-11 w-full rounded-xl border border-[#242B3D] bg-bg-primary pl-10 pr-4 text-sm text-white placeholder-[#6B7280] outline-none focus:border-accent-primary"
               />
             </div>
 
@@ -865,7 +866,7 @@ export function PlaylistsScreen() {
                 Language
               </p>
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                {['All', ...SONG_LANGUAGES].map((lang) => {
+                {['All', ...UPLOAD_LANGUAGES].map((lang) => {
                   const active = pickerLanguage === lang;
                   return (
                     <button
@@ -874,8 +875,8 @@ export function PlaylistsScreen() {
                       onClick={() => setPickerLanguage(lang)}
                       className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-medium transition ${
                         active
-                          ? 'bg-[#10B981] text-[#0B0D12]'
-                          : 'border border-[#242B3D] bg-[#0B0D12] text-[#9CA3AF] hover:text-white'
+                          ? 'bg-accent-primary text-bg-primary'
+                          : 'border border-[#242B3D] bg-bg-primary text-text-muted hover:text-white'
                       }`}
                     >
                       {lang}
@@ -891,7 +892,7 @@ export function PlaylistsScreen() {
                 Mood / Genre
               </p>
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                {['All', ...SONG_GENRES].map((genre) => {
+                {['All', ...SONG_MOODS].map((genre) => {
                   const active = pickerGenre === genre;
                   return (
                     <button
@@ -901,7 +902,7 @@ export function PlaylistsScreen() {
                       className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-medium transition ${
                         active
                           ? 'bg-[#6366F1] text-white'
-                          : 'border border-[#242B3D] bg-[#0B0D12] text-[#9CA3AF] hover:text-white'
+                          : 'border border-[#242B3D] bg-bg-primary text-text-muted hover:text-white'
                       }`}
                     >
                       {genre}
@@ -912,7 +913,7 @@ export function PlaylistsScreen() {
             </div>
 
             {/* Filtered count + select visible */}
-            <div className="mb-2 flex items-center justify-between text-xs text-[#9CA3AF]">
+            <div className="mb-2 flex items-center justify-between text-xs text-text-muted">
               <span>
                 {availableSongsForPicker.length} available • {selectedSongIds.length} checked
               </span>
@@ -920,7 +921,7 @@ export function PlaylistsScreen() {
                 <button
                   type="button"
                   onClick={handleSelectAllFiltered}
-                  className="font-medium text-[#10B981] hover:underline"
+                  className="font-medium text-accent-primary hover:underline"
                 >
                   Toggle visible ({availableSongsForPicker.length})
                 </button>
@@ -930,7 +931,7 @@ export function PlaylistsScreen() {
             {/* Checkable song list */}
             <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
               {availableSongsForPicker.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-[#242B3D] bg-[#0B0D12] py-8 text-center text-xs text-[#9CA3AF]">
+                <p className="rounded-xl border border-dashed border-[#242B3D] bg-bg-primary py-8 text-center text-xs text-text-muted">
                   No matching songs outside this playlist. Try switching Language or Mood filters.
                 </p>
               ) : (
@@ -943,15 +944,15 @@ export function PlaylistsScreen() {
                       onClick={() => toggleSelectedSong(song.id)}
                       className={`flex min-h-[54px] w-full items-center gap-3 rounded-xl border px-3 py-2 text-left transition ${
                         checked
-                          ? 'border-[#10B981]/60 bg-[#10B981]/10'
-                          : 'border-[#242B3D]/60 bg-[#0B0D12] hover:border-[#242B3D]'
+                          ? 'border-accent-primary/60 bg-accent-primary/10'
+                          : 'border-[#242B3D]/60 bg-bg-primary hover:border-[#242B3D]'
                       }`}
                     >
                       <span
                         className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
                           checked
-                            ? 'border-[#10B981] bg-[#10B981] text-[#0B0D12]'
-                            : 'border-[#374151] bg-[#141821] text-transparent'
+                            ? 'border-accent-primary bg-accent-primary text-bg-primary'
+                            : 'border-[#374151] bg-bg-elevated text-transparent'
                         }`}
                       >
                         <Check className="h-3.5 w-3.5 stroke-[3]" />
@@ -960,12 +961,12 @@ export function PlaylistsScreen() {
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium text-white">{song.title}</p>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-xs text-[#9CA3AF]">{song.artist}</span>
-                          <span className="rounded bg-[#10B981]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#6EE7B7]">
-                            {song.language || 'Hindi'}
+                          <span className="truncate text-xs text-text-muted">{song.artist}</span>
+                          <span className="rounded bg-accent-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-[#6EE7B7]">
+                            {getSongLanguage(song)}
                           </span>
-                          <span className="rounded bg-[#1E2433] px-1.5 py-0.5 text-[10px] text-[#9CA3AF]">
-                            {song.genre || 'General'}
+                          <span className="rounded bg-bg-surface px-1.5 py-0.5 text-[10px] text-text-muted">
+                            {getSongMood(song)}
                           </span>
                         </div>
                       </div>
@@ -983,7 +984,7 @@ export function PlaylistsScreen() {
                 type="button"
                 onClick={() => setSelectedSongIds([])}
                 disabled={selectedSongIds.length === 0}
-                className="min-h-[44px] rounded-xl px-3 text-xs font-medium text-[#9CA3AF] hover:text-white disabled:opacity-40"
+                className="min-h-[44px] rounded-xl px-3 text-xs font-medium text-text-muted hover:text-white disabled:opacity-40"
               >
                 Clear selection
               </button>
@@ -991,7 +992,7 @@ export function PlaylistsScreen() {
                 <button
                   type="button"
                   onClick={() => setShowAddSongsModal(false)}
-                  className="min-h-[44px] rounded-xl border border-[#242B3D] px-4 text-sm font-medium text-[#9CA3AF] hover:text-white"
+                  className="min-h-[44px] rounded-xl border border-[#242B3D] px-4 text-sm font-medium text-text-muted hover:text-white"
                 >
                   Cancel
                 </button>
@@ -999,7 +1000,7 @@ export function PlaylistsScreen() {
                   type="button"
                   disabled={addingBatch || selectedSongIds.length === 0}
                   onClick={() => void handleAddSelectedSongs()}
-                  className="min-h-[44px] rounded-xl bg-[#10B981] px-4 text-sm font-semibold text-[#0B0D12] disabled:opacity-40"
+                  className="min-h-[44px] rounded-xl bg-accent-primary px-4 text-sm font-semibold text-bg-primary disabled:opacity-40"
                 >
                   {addingBatch
                     ? 'Adding...'
@@ -1014,21 +1015,21 @@ export function PlaylistsScreen() {
       {/* One-Tap Custom Mix Generator Modal */}
       {showCustomMixModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-2xl border border-[#242B3D] bg-[#141821] p-5 shadow-2xl">
+          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-2xl border border-[#242B3D] bg-bg-elevated p-5 shadow-2xl">
             <div className="mb-3 flex items-center justify-between gap-3">
               <div>
                 <h2 className="flex items-center gap-2 text-lg font-bold text-white">
                   <Sparkles className="h-5 w-5 text-[#818CF8]" />
                   Smart Custom Mix Builder
                 </h2>
-                <p className="text-xs text-[#9CA3AF]">
+                <p className="text-xs text-text-muted">
                   Pick exact counts by Language or Mood (e.g. 3 Marathi + 2 Romantic + 1 Gujarati)
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowCustomMixModal(false)}
-                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-[#9CA3AF] hover:text-white"
+                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-text-muted hover:text-white"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1046,7 +1047,7 @@ export function PlaylistsScreen() {
             >
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[#9CA3AF]">
+                  <label className="mb-1 block text-xs font-medium text-text-muted">
                     Playlist Name
                   </label>
                   <input
@@ -1055,11 +1056,11 @@ export function PlaylistsScreen() {
                     value={mixName}
                     onChange={(e) => setMixName(e.target.value)}
                     placeholder="e.g. Evening Drive Mix"
-                    className="h-11 w-full rounded-xl border border-[#242B3D] bg-[#0B0D12] px-3.5 text-sm text-white placeholder-[#6B7280] outline-none focus:border-[#6366F1]"
+                    className="h-11 w-full rounded-xl border border-[#242B3D] bg-bg-primary px-3.5 text-sm text-white placeholder-[#6B7280] outline-none focus:border-[#6366F1]"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-[#9CA3AF]">
+                  <label className="mb-1 block text-xs font-medium text-text-muted">
                     Description (optional)
                   </label>
                   <input
@@ -1067,22 +1068,22 @@ export function PlaylistsScreen() {
                     value={mixDescription}
                     onChange={(e) => setMixDescription(e.target.value)}
                     placeholder="Auto-filled from mix rules if blank"
-                    className="h-11 w-full rounded-xl border border-[#242B3D] bg-[#0B0D12] px-3.5 text-sm text-white placeholder-[#6B7280] outline-none focus:border-[#6366F1]"
+                    className="h-11 w-full rounded-xl border border-[#242B3D] bg-bg-primary px-3.5 text-sm text-white placeholder-[#6B7280] outline-none focus:border-[#6366F1]"
                   />
                 </div>
               </div>
 
               {/* Mix Rules Builder */}
-              <div className="rounded-xl border border-[#242B3D] bg-[#0B0D12] p-3.5">
+              <div className="rounded-xl border border-[#242B3D] bg-bg-primary p-3.5">
                 <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-text-muted">
                     Mix Rules ({mixRules.length})
                   </span>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setMixSeed((prev) => prev + 1)}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#242B3D] bg-[#141821] px-2.5 text-xs font-medium text-[#9CA3AF] hover:text-white"
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#242B3D] bg-bg-elevated px-2.5 text-xs font-medium text-text-muted hover:text-white"
                     >
                       <Shuffle className="h-3.5 w-3.5" />
                       Reshuffle Preview
@@ -1101,12 +1102,12 @@ export function PlaylistsScreen() {
                 <div className="space-y-2">
                   {mixRules.map((rule, index) => {
                     const summary = customMixPreview.ruleSummaries[index];
-                    const options = rule.field === 'language' ? SONG_LANGUAGES : SONG_GENRES;
+                    const options = rule.field === 'language' ? UPLOAD_LANGUAGES : SONG_MOODS;
 
                     return (
                       <div
                         key={rule.id}
-                        className="flex flex-wrap items-center gap-2 rounded-xl border border-[#242B3D]/80 bg-[#141821] p-2.5"
+                        className="flex flex-wrap items-center gap-2 rounded-xl border border-[#242B3D]/80 bg-bg-elevated p-2.5"
                       >
                         <select
                           value={rule.field}
@@ -1116,7 +1117,7 @@ export function PlaylistsScreen() {
                             })
                           }
                           aria-label="Rule type"
-                          className="h-10 rounded-lg border border-[#242B3D] bg-[#0B0D12] px-2.5 text-xs font-medium text-white outline-none focus:border-[#6366F1]"
+                          className="h-10 rounded-lg border border-[#242B3D] bg-bg-primary px-2.5 text-xs font-medium text-white outline-none focus:border-[#6366F1]"
                         >
                           <option value="language">Language</option>
                           <option value="genre">Mood / Genre</option>
@@ -1128,7 +1129,7 @@ export function PlaylistsScreen() {
                             handleUpdateMixRule(rule.id, { value: e.target.value })
                           }
                           aria-label="Rule value"
-                          className="h-10 min-w-[130px] flex-1 rounded-lg border border-[#242B3D] bg-[#0B0D12] px-2.5 text-xs font-medium text-white outline-none focus:border-[#6366F1]"
+                          className="h-10 min-w-[130px] flex-1 rounded-lg border border-[#242B3D] bg-bg-primary px-2.5 text-xs font-medium text-white outline-none focus:border-[#6366F1]"
                         >
                           {options.map((opt) => (
                             <option key={opt} value={opt}>
@@ -1138,7 +1139,7 @@ export function PlaylistsScreen() {
                         </select>
 
                         <div className="flex items-center gap-1.5">
-                          <label className="text-[11px] text-[#9CA3AF]">Songs:</label>
+                          <label className="text-[11px] text-text-muted">Songs:</label>
                           <input
                             type="number"
                             min={1}
@@ -1150,11 +1151,11 @@ export function PlaylistsScreen() {
                               })
                             }
                             aria-label="Song count"
-                            className="h-10 w-16 rounded-lg border border-[#242B3D] bg-[#0B0D12] px-2 text-center text-xs font-semibold text-white outline-none focus:border-[#6366F1]"
+                            className="h-10 w-16 rounded-lg border border-[#242B3D] bg-bg-primary px-2 text-center text-xs font-semibold text-white outline-none focus:border-[#6366F1]"
                           />
                         </div>
 
-                        <span className="text-[11px] text-[#9CA3AF]">
+                        <span className="text-[11px] text-text-muted">
                           {summary ? `${summary.matchedCount}/${rule.count}` : '0'}
                         </span>
 
@@ -1163,7 +1164,7 @@ export function PlaylistsScreen() {
                           disabled={mixRules.length <= 1}
                           onClick={() => handleRemoveMixRule(rule.id)}
                           aria-label="Remove rule"
-                          className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#9CA3AF] hover:bg-[#1E2433] hover:text-[#EF4444] disabled:opacity-30"
+                          className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-text-muted hover:bg-bg-surface hover:text-[#EF4444] disabled:opacity-30"
                         >
                           <X className="h-4 w-4" />
                         </button>
@@ -1174,7 +1175,7 @@ export function PlaylistsScreen() {
               </div>
 
               {/* Live Preview */}
-              <div className="rounded-xl border border-[#242B3D] bg-[#0B0D12] p-3.5">
+              <div className="rounded-xl border border-[#242B3D] bg-bg-primary p-3.5">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-semibold text-white">
                     Live Mix Preview ({customMixPreview.matchedSongs.length} deduplicated songs)
@@ -1188,7 +1189,7 @@ export function PlaylistsScreen() {
                 </div>
 
                 {customMixPreview.matchedSongs.length === 0 ? (
-                  <p className="py-4 text-center text-xs text-[#9CA3AF]">
+                  <p className="py-4 text-center text-xs text-text-muted">
                     No songs match these rules yet. Try changing the Language or Mood selections.
                   </p>
                 ) : (
@@ -1196,7 +1197,7 @@ export function PlaylistsScreen() {
                     {customMixPreview.matchedSongs.map((song, idx) => (
                       <div
                         key={song.id}
-                        className="flex items-center gap-2.5 rounded-lg bg-[#141821] px-2.5 py-1.5"
+                        className="flex items-center gap-2.5 rounded-lg bg-bg-elevated px-2.5 py-1.5"
                       >
                         <span className="w-4 text-center text-[11px] text-[#6B7280]">
                           {idx + 1}
@@ -1204,13 +1205,13 @@ export function PlaylistsScreen() {
                         <ArtworkTile song={song} size="sm" />
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-xs font-medium text-white">{song.title}</p>
-                          <p className="truncate text-[11px] text-[#9CA3AF]">{song.artist}</p>
+                          <p className="truncate text-[11px] text-text-muted">{song.artist}</p>
                         </div>
-                        <span className="rounded bg-[#10B981]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#6EE7B7]">
-                          {song.language || 'Hindi'}
+                        <span className="rounded bg-accent-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-[#6EE7B7]">
+                          {getSongLanguage(song)}
                         </span>
-                        <span className="rounded bg-[#1E2433] px-1.5 py-0.5 text-[10px] text-[#9CA3AF]">
-                          {song.genre || 'General'}
+                        <span className="rounded bg-bg-surface px-1.5 py-0.5 text-[10px] text-text-muted">
+                          {getSongMood(song)}
                         </span>
                       </div>
                     ))}
@@ -1222,14 +1223,14 @@ export function PlaylistsScreen() {
                 <button
                   type="button"
                   onClick={() => setShowCustomMixModal(false)}
-                  className="min-h-[44px] rounded-xl border border-[#242B3D] px-4 text-sm font-medium text-[#9CA3AF] hover:text-white"
+                  className="min-h-[44px] rounded-xl border border-[#242B3D] px-4 text-sm font-medium text-text-muted hover:text-white"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingMix || customMixPreview.matchedSongs.length === 0 || !mixName.trim()}
-                  className="min-h-[44px] rounded-xl bg-[#10B981] px-5 text-sm font-semibold text-[#0B0D12] disabled:opacity-40"
+                  className="min-h-[44px] rounded-xl bg-accent-primary px-5 text-sm font-semibold text-bg-primary disabled:opacity-40"
                 >
                   {savingMix
                     ? 'Saving Mix...'

@@ -18,20 +18,22 @@ Follow these steps to provision your private Cloudflare R2 bucket and connect it
    [
      {
        "AllowedOrigins": [
+         "https://sadify.vercel.app",
          "http://localhost",
          "https://localhost",
          "http://localhost:5173",
          "http://localhost:5174",
+         "http://localhost:4173",
          "capacitor://localhost"
        ],
        "AllowedMethods": ["GET", "PUT", "HEAD"],
-       "AllowedHeaders": ["*"],
-       "ExposeHeaders": ["ETag", "Content-Length", "Content-Range"],
+       "AllowedHeaders": ["*", "Range"],
+       "ExposeHeaders": ["ETag", "Content-Length", "Content-Range", "Accept-Ranges"],
        "MaxAgeSeconds": 3600
      }
    ]
    ```
-3. **Important — Web Audio Sound Studio & Vercel Production Domain:** Once you deploy the web/PWA frontend to Vercel, return to **R2 Bucket → Settings → CORS Policy** and add your final Vercel production URL (for example, `"https://your-sadify-app.vercel.app"` and any custom domain) to `AllowedOrigins`. `AllowedOrigins` + `AllowedMethods: ["GET", "HEAD"]` is required both for Android/desktop uploads & playback **and** for the browser Web Audio API (`crossOrigin="anonymous"`) used by the **SADify Sound Studio** equalizer, effects, and live visualizer. Leaving out `"https://localhost"` breaks Android Capacitor APK uploads/playback, and leaving out your Vercel domain blocks browser audio processing & uploads on the hosted web app.
+3. **Important — Web / Mobile Browser Downloading, Web Audio Sound Studio & Vercel Production Domain:** `AllowedOrigins` MUST include `"https://sadify.vercel.app"` (and any custom Vercel domain) plus `"https://localhost"` and `"capacitor://localhost"`. Leaving `"https://sadify.vercel.app"` out causes mobile & desktop browsers on the deployed web app to fail R2 `fetch()` offline downloads and Web Audio DSP with a CORS `TypeError: Failed to fetch` block! (Native Android `SadifyDownloadService` downloads via native OkHttp directly to private device storage and does not depend on browser CORS.)
 
 ---
 

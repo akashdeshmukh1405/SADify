@@ -1,265 +1,153 @@
-import { Disc3, Download, Heart, ListMusic, Play, Sparkles, Upload, WifiOff } from 'lucide-react';
+import { getSongMood, SONG_MOODS } from '../lib/songClassification';
+import { ArrowDownToLine, ArrowUpRight, Disc3, Headphones, Heart, ListMusic, Play } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { ArtworkTile } from '../components/common/ArtworkTile';
+import { AlbumCover } from '../components/songs/AlbumCover';
 import { useAuth } from '../context/AuthContext';
 import { useDownloads } from '../context/DownloadContext';
 import { useLibrary } from '../context/LibraryContext';
 import { useNavigation } from '../context/NavigationContext';
 import { usePlayer } from '../context/PlayerContext';
+import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { getTimeGreeting } from '../lib/format';
+import { buildHomeCollections, type SongPlayCount } from '../lib/homeCollections';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import type { Song } from '../types';
 
-const LANGUAGE_CHIPS = ['All', 'Marathi', 'Hindi', 'Gujarati', 'English', 'Punjabi'] as const;
-const MOOD_CHIPS = ['All', 'Romantic', 'Sad', 'Party', 'Lo-Fi'] as const;
+function TrackShelf({ title, songs, onPlay, onBrowse, offlineOnly }: {
+  title: string;
+  songs: Song[];
+  onPlay: (song: Song) => void;
+  onBrowse?: () => void;
+  offlineOnly: boolean;
+}) {
+  if (!songs.length) return null;
+  return (
+    <section aria-label={title} className="shelf">
+      <div className="shelf-heading">
+        <h2>{title}</h2>
+        {onBrowse && <button type="button" onClick={onBrowse} className="shelf-link">See all <ArrowUpRight aria-hidden size={15} /></button>}
+      </div>
+      <div className="cover-rail">
+        {songs.slice(0, 12).map((song) => (
+          <button type="button" className="cover-card group" key={song.id} onClick={() => onPlay(song)} aria-label={'Play ' + song.title}>
+            <div className="relative">
+              <AlbumCover song={song} size="square" offlineOnly={offlineOnly} />
+              <span className="cover-play"><Play aria-hidden size={17} fill="currentColor" /></span>
+            </div>
+            <p className="mt-3 truncate text-sm font-semibold">{song.title}</p>
+            {song.artist && <p className="mt-1 truncate text-xs text-text-muted">{song.artist}</p>}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
 
 export function HomeDashboard() {
-  const { user, isAdmin, isOfflineSession } = useAuth();
-  const { songs, recentlyPlayedIds } = useLibrary();
+  const { user } = useAuth();
+  const { songs, playlists, recentlyPlayedIds, loading } = useLibrary();
   const { downloads } = useDownloads();
   const { navigate } = useNavigation();
   const { playSong, favoriteIds } = usePlayer();
-  const [browserOffline, setBrowserOffline] = useState(
-    () => typeof navigator !== 'undefined' && navigator.onLine === false
-  );
+  const { isOffline } = useNetworkStatus();
+  const [ranking, setRanking] = useState<{ owner: string; rows: SongPlayCount[] } | null>(null);
 
   useEffect(() => {
-    const onOffline = () => setBrowserOffline(true);
-    const onOnline = () => setBrowserOffline(false);
-    window.addEventListener('offline', onOffline);
-    window.addEventListener('online', onOnline);
-    return () => {
-      window.removeEventListener('offline', onOffline);
-      window.removeEventListener('online', onOnline);
-    };
-  }, []);
+    if (!user?.id || !isSupabaseConfigured || isOffline) return;
+    const owner = user.id;
+    const controller = new AbortController();
+    void (async () => {
+      const { data, error } = await supabase.from('song_play_stats')
+        .select('song_id,play_count').gt('play_count', 0).order('play_count', { ascending: false })
+        .limit(24).abortSignal(controller.signal);
+      if (!error && !controller.signal.aborted) {
+        setRanking({ owner, rows: data ?? [] });
+      }
+    })();
+    return () => controller.abort();
+  }, [user?.id, isOffline]);
 
-  const showOfflineBanner = isOfflineSession || browserOffline;
+  const localSongs = useMemo(() => downloads
+    .filter((record) => record.userId === user?.id)
+    .sort((a, b) => b.downloadedAt.localeCompare(a.downloadedAt))
+    .map((record) => record.song), [downloads, user?.id]);
+  const visibleSongs = isOffline ? localSongs : songs;
+  const playStats = !isOffline && ranking?.owner === user?.id ? ranking?.rows : undefined;
+  const collection = useMemo(() => buildHomeCollections(visibleSongs, recentlyPlayedIds, favoriteIds, playStats ?? []),
+    [visibleSongs, recentlyPlayedIds, favoriteIds, playStats]);
+  const ownedPlaylists = playlists.filter((playlist) => playlist.owner_id === user?.id);
+  const featured = isOffline ? localSongs : collection.recent.length ? collection.recent : collection.newest;
+  const featureSong = featured[0];
+  const featureLabel = isOffline ? 'Play downloads' : collection.recent.length ? 'Play recent tracks' : 'Play recently added';
+  const displayName = user?.display_name?.trim();
+  const browseSongs = () => navigate('AllSongsScreen', { language: null, genre: null });
 
-  const greeting = getTimeGreeting();
-
-  const recentlyPlayed = useMemo(() => {
-    const songMap = new Map(songs.map((s) => [s.id, s]));
-    const resolved = recentlyPlayedIds
-      .map((id) => songMap.get(id))
-      .filter((s): s is NonNullable<typeof s> => Boolean(s));
-    const deduped = Array.from(new Map(resolved.map((s) => [s.id, s])).values()).slice(0, 10);
-    return deduped.length > 0 ? deduped : songs.slice(0, 10);
-  }, [songs, recentlyPlayedIds]);
-
-  const quickPicks = useMemo(() => songs.slice(0, 6), [songs]);
+  const shelf = (title: string, tracks: Song[], onBrowse?: () => void) => (
+    <TrackShelf key={title} title={title} songs={tracks} onBrowse={onBrowse} offlineOnly={isOffline}
+      onPlay={(song) => void playSong(song, tracks)} />
+  );
 
   return (
-    <div className="space-y-6 px-4 pb-6 pt-4 md:px-6 lg:px-8">
-      {/* Header Greeting */}
-      <header className="flex items-center justify-between gap-3">
-        <div>
-          <p className="text-xs font-medium text-accent-primary">{greeting}</p>
-          <h1 className="text-2xl font-bold tracking-tight text-text-primary">
-            {greeting}, {user?.display_name ?? 'Friend'}
-          </h1>
+    <div className="home-page">
+      <section className="home-hero">
+        <div className="home-hero-copy">
+          <h1>{getTimeGreeting()}{displayName ? ', ' + displayName : ''}</h1>
+          <p>{isOffline ? 'Listen to the music saved on this device.' : 'Your Music. Your People. Your Vibe.'}</p>
+          {featureSong && <button type="button" className="hero-play" onClick={() => void playSong(featureSong, featured)}>
+            <Play aria-hidden size={18} fill="currentColor" /> {featureLabel}
+          </button>}
         </div>
-        <button
-          type="button"
-          onClick={() => navigate('FavoritesScreen')}
-          className="flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-white/5 bg-bg-elevated px-3 text-xs font-semibold text-text-primary transition-colors hover:bg-bg-surface"
-        >
-          <Heart className="h-4 w-4 text-accent-primary" />
-          <span>{favoriteIds.length}</span>
-        </button>
-      </header>
+        <div aria-hidden="true" className="home-hero-visual">
+          <div className="home-record"><Disc3 /></div>
+          {featureSong?.cover_r2_key || featureSong?.cover_url ? (
+            <AlbumCover song={featureSong} size="square" offlineOnly={isOffline} className="home-feature-art" />
+          ) : null}
+        </div>
+      </section>
 
-      {/* Offline Mode Banner */}
-      {showOfflineBanner && (
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/25 bg-amber-400/10 px-4 py-3 text-xs">
-          <div className="flex items-center gap-2.5">
-            <WifiOff className="h-4 w-4 shrink-0 text-amber-300" />
-            <div>
-              <p className="font-semibold text-amber-200">You&apos;re in Offline Mode</p>
-              <p className="text-[11px] text-amber-200/80">
-                {downloads.length} downloaded {downloads.length === 1 ? 'track' : 'tracks'} ready to play without internet.
-              </p>
-            </div>
+      <div className="home-shortcuts">
+        <button type="button" onClick={browseSongs}><Headphones aria-hidden size={20} /> All Songs</button>
+        <button type="button" onClick={() => navigate('FavoritesScreen')}><Heart aria-hidden size={20} /> Favorites</button>
+        <button type="button" onClick={() => navigate('PlaylistsScreen')}><ListMusic aria-hidden size={20} /> Playlists</button>
+        <button type="button" onClick={() => navigate('DownloadsScreen')}><ArrowDownToLine aria-hidden size={20} /> Downloads</button>
+      </div>
+
+      {isOffline && shelf('Downloaded Music', localSongs, () => navigate('DownloadsScreen'))}
+      {shelf('Recently Played', collection.recent)}
+      {!isOffline && shelf('Recently Added', collection.newest, browseSongs)}
+      {!isOffline && shelf('Most Played', collection.mostPlayed)}
+      {shelf('Your Favorites', collection.favorites, () => navigate('FavoritesScreen'))}
+
+      {ownedPlaylists.length > 0 && (
+        <section className="shelf" aria-label="Your Playlists">
+          <div className="shelf-heading"><h2>Your Playlists</h2><button type="button" className="shelf-link" onClick={() => navigate('PlaylistsScreen')}>See all <ArrowUpRight aria-hidden size={15} /></button></div>
+          <div className="cover-rail">
+            {ownedPlaylists.slice(0, 12).map((playlist) => {
+              const coverSong = visibleSongs.find((song) => playlist.song_ids.includes(song.id) && (song.cover_r2_key || song.cover_url));
+              return <button type="button" className="cover-card" key={playlist.id}
+                onClick={() => navigate('PlaylistsScreen', { playlistId: playlist.id })}>
+                <AlbumCover song={coverSong ?? { title: playlist.name, cover_r2_key: playlist.cover_r2_key }} size="square" offlineOnly={isOffline} />
+                <p className="mt-3 truncate text-sm font-semibold">{playlist.name}</p>
+                <p className="mt-1 text-xs text-text-muted">{playlist.song_ids.length} {playlist.song_ids.length === 1 ? 'track' : 'tracks'}</p>
+              </button>;
+            })}
           </div>
-          <button
-            type="button"
-            onClick={() => navigate('DownloadsScreen')}
-            className="min-h-[38px] rounded-xl bg-[#10B981] px-3 text-xs font-semibold text-[#0B0D12]"
-          >
-            Open Downloads
-          </button>
         </section>
       )}
 
-      {/* Quick Vault Shortcuts */}
-      <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        <button
-          type="button"
-          onClick={() => navigate('AllSongsScreen', { language: null, genre: null })}
-          className="flex min-h-[48px] items-center gap-2 rounded-2xl border border-white/5 bg-bg-elevated px-3 py-2.5 text-left transition-colors hover:bg-bg-surface"
-        >
-          <Disc3 className="h-4 w-4 shrink-0 text-accent-primary" />
-          <span className="truncate text-xs font-semibold text-text-primary">All Songs</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => navigate('FavoritesScreen')}
-          className="flex min-h-[48px] items-center gap-2 rounded-2xl border border-white/5 bg-bg-elevated px-3 py-2.5 text-left transition-colors hover:bg-bg-surface"
-        >
-          <Heart className="h-4 w-4 shrink-0 text-rose-400" />
-          <span className="truncate text-xs font-semibold text-text-primary">Favorites</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => navigate('PlaylistsScreen')}
-          className="flex min-h-[48px] items-center gap-2 rounded-2xl border border-white/5 bg-bg-elevated px-3 py-2.5 text-left transition-colors hover:bg-bg-surface"
-        >
-          <ListMusic className="h-4 w-4 shrink-0 text-accent-secondary" />
-          <span className="truncate text-xs font-semibold text-text-primary">Playlists</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => navigate('DownloadsScreen')}
-          className="flex min-h-[48px] items-center gap-2 rounded-2xl border border-white/5 bg-bg-elevated px-3 py-2.5 text-left transition-colors hover:bg-bg-surface"
-        >
-          <Download className="h-4 w-4 shrink-0 text-accent-primary" />
-          <span className="truncate text-xs font-semibold text-text-primary">
-            Downloads ({downloads.length})
-          </span>
-        </button>
-      </section>
+      {shelf('Your Mix', collection.mix)}
+      {collection.genreMix && shelf(collection.genreMix.title, collection.genreMix.tracks)}
+      {!isOffline && collection.languages.map(({ language, tracks }) => (
+        shelf(language === 'Other' ? 'Other Languages' : language === 'Unknown' ? 'Unknown Language' : language + ' Hits', tracks, () => navigate('AllSongsScreen', { language, genre: null }))
+      ))}
+      {!isOffline && SONG_MOODS.map((mood) => (
+        shelf(mood, collection.newest.filter((song) => getSongMood(song) === mood),
+          () => navigate('AllSongsScreen', { mood, language: null, genre: null }))
+      ))}
+      {!isOffline && shelf('Downloaded Music', localSongs, () => navigate('DownloadsScreen'))}
 
-      {/* Browse by Language Chips */}
-      <section className="space-y-2.5">
-        <h2 className="text-base font-bold text-text-primary">Browse by Language</h2>
-        <div className="flex gap-2 overflow-x-auto pb-1 md:flex-wrap md:overflow-visible">
-          {LANGUAGE_CHIPS.map((lang) => (
-            <button
-              key={lang}
-              type="button"
-              onClick={() =>
-                navigate('AllSongsScreen', {
-                  language: lang === 'All' ? null : lang,
-                  genre: null,
-                })
-              }
-              className="min-h-[40px] shrink-0 rounded-full border border-white/10 bg-bg-elevated px-4 text-xs font-semibold text-text-primary transition-colors hover:border-accent-primary/50 hover:bg-accent-primary/15 hover:text-accent-primary"
-            >
-              {lang}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {/* Browse by Mood / Genre Chips */}
-      <section className="space-y-2.5">
-        <h2 className="text-base font-bold text-text-primary">Browse by Mood</h2>
-        <div className="flex gap-2 overflow-x-auto pb-1 md:flex-wrap md:overflow-visible">
-          {MOOD_CHIPS.map((mood) => (
-            <button
-              key={mood}
-              type="button"
-              onClick={() =>
-                navigate('AllSongsScreen', {
-                  genre: mood === 'All' ? null : mood,
-                  language: null,
-                })
-              }
-              className="min-h-[40px] shrink-0 rounded-full border border-white/10 bg-bg-elevated px-4 text-xs font-semibold text-text-primary transition-colors hover:border-accent-secondary/50 hover:bg-accent-secondary/15 hover:text-accent-secondary"
-            >
-              {mood}
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {songs.length === 0 ? (
-        <section className="rounded-3xl border border-dashed border-white/10 bg-bg-elevated p-7 text-center">
-          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-primary/15 text-accent-primary">
-            <Disc3 className="h-6 w-6" />
-          </div>
-          <h2 className="text-base font-bold text-text-primary">Your music vault is empty</h2>
-          <p className="mt-1 text-xs text-text-muted">
-            {isAdmin
-              ? 'Upload your first MP3 or audio tracks to start streaming.'
-              : 'Songs uploaded by Akash will appear here as soon as they are added.'}
-          </p>
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => navigate('UploadSongsScreen')}
-              className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-accent-primary px-5 text-xs font-semibold text-bg-primary transition-opacity hover:opacity-90"
-            >
-              <Upload className="h-4 w-4" />
-              Upload First Songs
-            </button>
-          )}
-        </section>
-      ) : (
-        <>
-          {/* Recently Played Horizontal Cards */}
-          <section>
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-base font-bold text-text-primary">Recently Played</h2>
-              <button
-                type="button"
-                onClick={() => navigate('AllSongsScreen')}
-                className="min-h-[44px] px-2 text-xs font-medium text-accent-primary hover:underline"
-              >
-                See all
-              </button>
-            </div>
-
-            <div className="flex gap-3 overflow-x-auto pb-1 md:grid md:grid-cols-3 md:overflow-visible lg:grid-cols-5">
-              {recentlyPlayed.map((song) => (
-                <button
-                  key={song.id}
-                  type="button"
-                  onClick={() => void playSong(song, recentlyPlayed)}
-                  className="group w-36 shrink-0 rounded-2xl border border-white/5 bg-bg-elevated p-2.5 text-left transition-colors hover:bg-bg-surface md:w-full"
-                >
-                  <div className="relative">
-                    <ArtworkTile song={song} size="lg" className="w-full" />
-                    <span className="absolute bottom-2 right-2 flex h-9 w-9 items-center justify-center rounded-full bg-accent-primary text-bg-primary shadow-lg transition-transform group-hover:scale-105">
-                      <Play className="ml-0.5 h-4 w-4 fill-current" />
-                    </span>
-                  </div>
-                  <p className="mt-2.5 truncate text-sm font-semibold text-text-primary">
-                    {song.title}
-                  </p>
-                  <p className="truncate text-xs text-text-muted">
-                    {song.artist} • {song.language || 'Hindi'}
-                  </p>
-                </button>
-              ))}
-            </div>
-          </section>
-
-          {/* Quick Picks / Newly Added Grid */}
-          <section>
-            <div className="mb-3 flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-accent-primary" />
-              <h2 className="text-base font-bold text-text-primary">Quick Picks & Newly Added</h2>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              {quickPicks.map((song) => (
-                <button
-                  key={song.id}
-                  type="button"
-                  onClick={() => void playSong(song, songs)}
-                  className="flex min-h-[60px] items-center gap-2.5 rounded-2xl border border-white/5 bg-bg-elevated p-2 text-left transition-colors hover:bg-bg-surface"
-                >
-                  <ArtworkTile song={song} size="sm" />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-semibold text-text-primary">{song.title}</p>
-                    <p className="truncate text-[11px] text-text-muted">
-                      {song.language || 'Hindi'} • {song.genre}
-                    </p>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </section>
-        </>
+      {visibleSongs.length === 0 && (
+        <p className="pb-5 text-sm text-text-muted" role="status">{isOffline ? 'No downloads are available for this account.' : loading ? 'Loading your music...' : 'Your library has no tracks yet.'}</p>
       )}
     </div>
   );

@@ -1,3 +1,4 @@
+import type { CatalogueDeletionKeys } from './catalogueDeletion';
 import type {
   PasswordResetRequest,
   PasswordResetStatus,
@@ -36,7 +37,14 @@ interface PlaylistWithSongsRow {
 
 export type ManageUsersRequest =
   | {
-      action: 'bootstrap_admin';
+      action: 'login_with_identifier';
+      identifier: string;
+      password: string;
+    }
+  | {
+      action: 'check_registration_availability';
+      email: string;
+      mobile_number: string;
     }
   | {
       action: 'approve_user';
@@ -74,6 +82,7 @@ export type ManageUsersRequest =
     }
   | {
       action: 'complete_mandatory_password_change';
+      current_password: string;
       new_password: string;
     };
 
@@ -100,41 +109,90 @@ function throwIfError(error: unknown): void {
 export async function checkRegistrationAvailability(
   email: string,
   mobileNumber: string
-): Promise<{ email_taken: boolean; mobile_taken: boolean }> {
+): Promise<{ email_taken: boolean; mobile_taken: boolean; error?: string }> {
   assertConfigured();
-  const { data, error } = await supabase.rpc('check_registration_availability', {
-    check_email: email.trim().toLowerCase(),
-    check_mobile: mobileNumber.trim(),
+  const { data, error } = await supabase.functions.invoke('manage-users', {
+    body: {
+      action: 'check_registration_availability',
+      email: email.trim().toLowerCase(),
+      mobile_number: mobileNumber.trim(),
+    },
   });
 
   if (error) {
     return { email_taken: false, mobile_taken: false };
   }
 
-  const row = Array.isArray(data)
-    ? (data[0] as { email_taken?: boolean; mobile_taken?: boolean } | undefined)
-    : (data as { email_taken?: boolean; mobile_taken?: boolean } | null);
+  const parsed = data as {
+    email_taken?: boolean;
+    mobile_taken?: boolean;
+    error?: string;
+  } | null;
+
+  if (parsed?.error) {
+    return { email_taken: false, mobile_taken: false, error: parsed.error };
+  }
 
   return {
-    email_taken: Boolean(row?.email_taken),
-    mobile_taken: Boolean(row?.mobile_taken),
+    email_taken: Boolean(parsed?.email_taken),
+    mobile_taken: Boolean(parsed?.mobile_taken),
   };
 }
 
-export async function lookupEmailByIdentifier(
-  identifier: string
-): Promise<IdentifierLookupResult | null> {
+export async function invokeLoginWithIdentifier(
+  identifier: string,
+  password: string
+): Promise<{
+  ok: boolean;
+  session?: { access_token: string; refresh_token: string };
+  user?: UserProfile;
+  error?: string;
+}> {
   assertConfigured();
-  const { data, error } = await supabase.rpc('lookup_email_by_identifier', {
-    identifier: identifier.trim(),
+  const { data, error } = await supabase.functions.invoke('manage-users', {
+    body: {
+      action: 'login_with_identifier',
+      identifier: identifier.trim(),
+      password,
+    },
   });
 
-  if (error) throw error;
-  const row = Array.isArray(data)
-    ? (data[0] as IdentifierLookupResult | undefined)
-    : (data as IdentifierLookupResult | null);
+  const parsed = data as {
+    ok?: boolean;
+    session?: { access_token: string; refresh_token: string };
+    user?: UserProfile;
+    error?: string;
+  } | null;
 
-  return row ?? null;
+  if (parsed?.error) {
+    return { ok: false, error: parsed.error };
+  }
+
+  if (error) {
+    // Parse HTTP 401/403/429 JSON error message if Supabase FunctionsHttpError wrapped response
+    const errCtx = (error as { context?: Response }).context;
+    if (errCtx && typeof errCtx.json === 'function') {
+      try {
+        const errBody = (await errCtx.json()) as { error?: string } | null;
+        if (errBody?.error) {
+          return { ok: false, error: errBody.error };
+        }
+      } catch {
+        // ignore JSON parse errors
+      }
+    }
+    return { ok: false, error: error.message || 'Unable to sign in.' };
+  }
+
+  if (!parsed?.session?.access_token || !parsed.session.refresh_token) {
+    return { ok: false, error: 'Authentication session could not be established.' };
+  }
+
+  return {
+    ok: true,
+    session: parsed.session,
+    user: parsed.user,
+  };
 }
 
 const USER_SELECT_COLUMNS_EXPIRY =
@@ -270,7 +328,7 @@ export async function fetchSongs(options?: {
     const { data, error } = await supabase
       .from('songs')
       .select('*')
-      .order(orderCol, { ascending })
+      .order(orderCol, { ascending }).order('id')
       .range(from, to);
 
     throwIfError(error);
@@ -285,7 +343,7 @@ export async function fetchSongs(options?: {
     const { data, error } = await supabase
       .from('songs')
       .select('*')
-      .order(orderCol, { ascending })
+      .order(orderCol, { ascending }).order('id')
       .range(offset, offset + batchSize - 1);
 
     throwIfError(error);
@@ -388,7 +446,7 @@ export async function getStorageStats(): Promise<StorageStats> {
       total_songs: 0,
       max_songs: 5000,
       total_bytes: 0,
-      quota_bytes: 10522669875,
+      quota_bytes: 9_800_000_000,
       usage_percentage: 0,
       is_warning: false,
     };
@@ -398,7 +456,7 @@ export async function getStorageStats(): Promise<StorageStats> {
     total_songs: Number(row.total_songs ?? 0),
     max_songs: Number(row.max_songs_limit ?? 5000),
     total_bytes: Number(row.total_bytes ?? 0),
-    quota_bytes: Number(row.max_storage_bytes ?? 10522669875),
+    quota_bytes: Number(row.max_storage_bytes ?? 9_800_000_000),
     usage_percentage: Number(row.usage_percentage ?? 0),
     is_warning: Boolean(row.is_warning),
   };
@@ -668,17 +726,27 @@ export async function logRecentlyPlayed(userId: string, songId: string): Promise
 
 export async function updateSongMetadataInDb(
   songId: string,
-  updates: Partial<Pick<Song, 'title' | 'artist' | 'album' | 'language' | 'genre'>>
+  updates: Partial<Pick<Song, 'title' | 'artist' | 'album' | 'language' | 'genre' | 'import_metadata'>>
 ): Promise<void> {
   assertConfigured();
   const { error } = await supabase.from('songs').update(updates).eq('id', songId);
   throwIfError(error);
 }
 
-export async function deleteSongInDb(songId: string): Promise<void> {
+export async function deleteSongsInDb(ids: string[]): Promise<{ deleted: CatalogueDeletionKeys[]; blockedIds: string[] }> {
   assertConfigured();
-  const { error } = await supabase.from('songs').delete().eq('id', songId);
+  const { data, error } = await supabase.from('songs').delete().in('id', ids).select('id,audio_r2_key,cover_r2_key');
   throwIfError(error);
+  const deleted = (data ?? []) as CatalogueDeletionKeys[];
+  const removed = new Set(deleted.map((row) => row.id));
+  const unconfirmed = ids.filter((id) => !removed.has(id));
+  if (!unconfirmed.length) return { deleted, blockedIds: [] };
+
+  // A retry can find a row already absent after an interrupted response.
+  // An active member can still see a row whose DELETE was filtered by RLS.
+  const remaining = await supabase.from('songs').select('id').in('id', unconfirmed);
+  throwIfError(remaining.error);
+  return { deleted, blockedIds: (remaining.data ?? []).map((row) => row.id) };
 }
 
 export async function invokeManageUsers(payload: ManageUsersRequest): Promise<{

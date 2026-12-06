@@ -1,8 +1,8 @@
 import type { Playlist, Song, StorageStats, UserProfile } from '../types';
 
-export const MAX_AUTHORIZED_USERS = 100;
+export const MAX_AUTHORIZED_USERS = 15;
 export const MAX_SONGS_LIMIT = 5000;
-export const STORAGE_QUOTA_BYTES = Math.round(9.8 * 1024 * 1024 * 1024); // 9.80 GB
+export const STORAGE_QUOTA_BYTES = 9_800_000_000; // 9.80 decimal GB safety cap
 export const BASE_MOCK_STORAGE_BYTES = 0;
 export const BASE_MOCK_SONG_COUNT = 0;
 

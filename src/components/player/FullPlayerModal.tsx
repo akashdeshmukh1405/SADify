@@ -43,6 +43,8 @@ export function FullPlayerModal() {
     shuffle,
     repeat,
     isFullPlayerOpen,
+    isOfflinePlayback,
+    canPlaySong,
     isFavorite,
     toggleFavorite,
     closeFullPlayer,
@@ -107,7 +109,7 @@ export function FullPlayerModal() {
       aria-label="Now playing"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm md:p-6"
     >
-      <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-gradient-to-b from-[#171D2B] via-bg-primary to-bg-primary px-5 pb-4 pt-3 pt-safe pb-safe md:h-[min(860px,calc(100dvh-3rem))] md:max-w-xl md:rounded-3xl md:border md:border-white/10 md:px-7 md:py-5 md:shadow-2xl">
+      <div className="now-player flex h-[100dvh] w-full flex-col overflow-hidden px-4 sm:px-7 md:h-[min(900px,calc(100dvh-3rem))] md:max-w-xl md:rounded-3xl md:border md:border-white/10 md:shadow-2xl">
         {/* Top Bar */}
         <div className="flex shrink-0 items-center justify-between">
           <button
@@ -121,7 +123,7 @@ export function FullPlayerModal() {
 
           <div className="text-center">
             <p className="text-[11px] font-semibold uppercase tracking-widest text-text-muted">
-              {isBuffering ? 'Buffering Stream' : 'Playing from Vault'}
+              {isBuffering ? 'Buffering Stream' : 'Now playing'}
             </p>
             <p className="max-w-[180px] truncate text-xs font-medium text-accent-primary">
               {currentSong.album}
@@ -132,6 +134,7 @@ export function FullPlayerModal() {
             type="button"
             onClick={() => setQueueOpen((prev) => !prev)}
             aria-label="Toggle up next queue"
+            aria-expanded={queueOpen}
             className={`flex h-11 w-11 items-center justify-center rounded-2xl transition-colors ${
               queueOpen
                 ? 'bg-accent-primary/20 text-accent-primary'
@@ -178,8 +181,9 @@ export function FullPlayerModal() {
           <div className="flex flex-col items-center py-3 sm:py-4">
             <AlbumCover
               song={currentSong}
-              size="xl"
-              className="!h-48 !w-48 sm:!h-60 sm:!w-60 shadow-2xl transition-transform duration-300"
+              size="square"
+              offlineOnly={isOfflinePlayback}
+              className="now-cover"
             />
 
             <div className="mt-5 flex w-full items-start justify-between gap-3 sm:mt-6">
@@ -191,12 +195,8 @@ export function FullPlayerModal() {
                 {currentSong.artist}
               </p>
               <div className="mt-2 flex flex-wrap gap-1.5">
-                <span className="inline-block rounded-full border border-accent-primary/30 bg-accent-primary/15 px-2.5 py-0.5 text-[11px] font-semibold text-accent-primary">
-                  {currentSong.language || 'Hindi'}
-                </span>
-                <span className="inline-block rounded-full border border-white/10 bg-bg-elevated px-2.5 py-0.5 text-[11px] font-medium text-text-muted">
-                  {currentSong.genre}
-                </span>
+                {currentSong.language && <span className="rounded-full border border-accent-primary/30 bg-accent-primary/15 px-2.5 py-0.5 text-[11px] font-semibold text-accent-primary">{currentSong.language}</span>}
+                {currentSong.genre && <span className="rounded-full border border-white/10 bg-bg-elevated px-2.5 py-0.5 text-[11px] text-text-muted">{currentSong.genre}</span>}
                 {offlineReady && (
                   <span className="inline-block rounded-full border border-accent-primary/30 bg-accent-primary/15 px-2.5 py-0.5 text-[11px] font-semibold text-accent-primary">
                     Offline
@@ -206,7 +206,7 @@ export function FullPlayerModal() {
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
-              <DownloadButton song={currentSong} size="md" />
+              <DownloadButton song={currentSong} offline={isOfflinePlayback} size="md" />
               <button
                 type="button"
                 onClick={() => toggleFavorite(currentSong.id)}
@@ -369,6 +369,7 @@ export function FullPlayerModal() {
                   >
                     <button
                       type="button"
+                      disabled={!canPlaySong(song.id)}
                       onClick={() => void playSongNow(song, queue)}
                       className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                     >

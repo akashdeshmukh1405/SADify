@@ -1,3 +1,5 @@
+import { App } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import {
   createContext,
   useCallback,
@@ -12,11 +14,14 @@ import {
   cancelOfflineDownload,
   downloadSongOffline,
   getOfflineStorageStats,
+  listNativeDownloadSnapshot,
   listUserDownloads,
   removeOfflineDownload,
   revokeAllOfflineObjectUrls,
+  subscribeNativeDownloadEvents,
 } from '../lib/offlineStorage';
 import { resolveAudioStreamUrl } from '../lib/streamResolver';
+import { isSupabaseConfigured } from '../lib/supabase';
 import { getCachedStreamUrl, getPeekCachedCoverUrl } from '../lib/urlCache';
 import type { DownloadedSongRecord, DownloadTaskProgress, Song } from '../types';
 import { useAuth } from './AuthContext';
@@ -100,27 +105,43 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
 
     setLoadingDownloads(true);
     try {
-      const [records, stats] = await Promise.all([
-        listUserDownloads(uid),
-        getOfflineStorageStats(uid),
-      ]);
-      if (activeUserIdRef.current !== uid) return;
+      if (Capacitor.isNativePlatform()) {
+        const [snapshot, stats] = await Promise.all([
+          listNativeDownloadSnapshot(uid),
+          getOfflineStorageStats(uid),
+        ]);
+        if (activeUserIdRef.current !== uid) return;
 
-      setDownloads(records);
-      setAvailableStorageBytes(stats.availableBytes);
-      setIsPersistentStorage(Boolean(stats.persisted));
-      setDownloadStates((prev) => {
-        const next: Record<string, DownloadTaskProgress> = {};
-        for (const [songId, st] of Object.entries(prev)) {
-          if (st.status === 'downloading' || st.status === 'queued') {
-            next[songId] = st;
+        setDownloads(snapshot.records);
+        setAvailableStorageBytes(stats.availableBytes);
+        setIsPersistentStorage(Boolean(stats.persisted));
+        setDownloadStates((prev) => ({
+          ...prev,
+          ...snapshot.states,
+        }));
+      } else {
+        const [records, stats] = await Promise.all([
+          listUserDownloads(uid),
+          getOfflineStorageStats(uid),
+        ]);
+        if (activeUserIdRef.current !== uid) return;
+
+        setDownloads(records);
+        setAvailableStorageBytes(stats.availableBytes);
+        setIsPersistentStorage(Boolean(stats.persisted));
+        setDownloadStates((prev) => {
+          const next: Record<string, DownloadTaskProgress> = {};
+          for (const [songId, st] of Object.entries(prev)) {
+            if (st.status === 'downloading' || st.status === 'queued') {
+              next[songId] = st;
+            }
           }
-        }
-        for (const rec of records) {
-          next[rec.song.id] = { status: 'downloaded', progressPct: 100 };
-        }
-        return next;
-      });
+          for (const rec of records) {
+            next[rec.song.id] = { status: 'downloaded', progressPct: 100 };
+          }
+          return next;
+        });
+      }
     } catch (err) {
       console.error('[SADify] Failed to load offline downloads:', err);
     } finally {
@@ -136,6 +157,62 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
     }
     activeUserIdRef.current = uid;
     void refreshDownloads();
+
+    if (!uid || !Capacitor.isNativePlatform()) {
+      return;
+    }
+
+    let unsubscribeNative: (() => void) | null = null;
+    void subscribeNativeDownloadEvents({
+      userId: uid,
+      onProgress: (songId, pct) => {
+        if (activeUserIdRef.current !== uid) return;
+        setDownloadStates((prev) => ({
+          ...prev,
+          [songId]: { status: 'downloading', progressPct: pct },
+        }));
+      },
+      onCompleted: (record) => {
+        if (activeUserIdRef.current !== uid) return;
+        setDownloads((prev) => [record, ...prev.filter((item) => item.song.id !== record.song.id)]);
+        setDownloadStates((prev) => ({
+          ...prev,
+          [record.song.id]: { status: 'downloaded', progressPct: 100 },
+        }));
+        void getOfflineStorageStats(uid).then((stats) => {
+          if (activeUserIdRef.current === uid) {
+            setAvailableStorageBytes(stats.availableBytes);
+            setIsPersistentStorage(Boolean(stats.persisted));
+          }
+        });
+      },
+      onFailed: (songId, errorMessage, cancelled) => {
+        if (activeUserIdRef.current !== uid) return;
+        setDownloadStates((prev) => ({
+          ...prev,
+          [songId]: cancelled
+            ? IDLE_PROGRESS
+            : {
+                status: 'failed',
+                progressPct: 0,
+                errorMessage: errorMessage || 'Download failed',
+              },
+        }));
+      },
+    }).then((unsub) => {
+      unsubscribeNative = unsub;
+    });
+
+    const appHandlePromise = App.addListener('appStateChange', ({ isActive }) => {
+      if (isActive && activeUserIdRef.current === uid) {
+        void refreshDownloads();
+      }
+    });
+
+    return () => {
+      unsubscribeNative?.();
+      void appHandlePromise.then((handle) => handle.remove());
+    };
   }, [user?.id, refreshDownloads]);
 
   const downloadedSongIds = useMemo(
@@ -198,6 +275,24 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      // Pre-check available device/browser storage when reported
+      const latestStats = await getOfflineStorageStats(uid).catch(() => null);
+      if (latestStats?.availableBytes !== undefined) {
+        setAvailableStorageBytes(latestStats.availableBytes);
+        const minNeeded = Math.max(song.file_size_bytes || 0, 2 * 1024 * 1024) + 15 * 1024 * 1024;
+        if (latestStats.availableBytes > 0 && latestStats.availableBytes < minNeeded) {
+          setDownloadStates((prev) => ({
+            ...prev,
+            [song.id]: {
+              status: 'failed',
+              progressPct: 0,
+              errorMessage: 'Insufficient device storage — free up space and retry.',
+            },
+          }));
+          return;
+        }
+      }
+
       songsInFlightRef.current.add(song.id);
       setDownloadStates((prev) => ({
         ...prev,
@@ -205,7 +300,7 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
       }));
 
       let tempDevUrl: string | null = null;
-      try {
+      const runAttempt = async (allowRefreshRetry: boolean): Promise<DownloadedSongRecord> => {
         // Resolve fresh signed R2 URL using existing authenticated Edge Function flow (never exposing R2 keys)
         let audioUrl = await resolveAudioStreamUrl(song, { forceRefresh: true });
         let coverUrl = song.cover_url || getPeekCachedCoverUrl(song.cover_r2_key);
@@ -218,23 +313,43 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
         }
 
         if (!audioUrl) {
-          tempDevUrl = createFallbackWavUrl(song);
-          audioUrl = tempDevUrl;
+          if (!isSupabaseConfigured && import.meta.env.DEV) {
+            tempDevUrl = createFallbackWavUrl(song);
+            audioUrl = tempDevUrl;
+          } else {
+            throw new Error(`Unable to resolve authorized audio URL for "${song.title}".`);
+          }
         }
 
-        const record = await downloadSongOffline({
-          userId: uid,
-          song,
-          audioUrl,
-          coverUrl: coverUrl ?? null,
-          onProgress: (pct) => {
-            if (activeUserIdRef.current !== uid) return;
-            setDownloadStates((prev) => ({
-              ...prev,
-              [song.id]: { status: 'downloading', progressPct: pct },
-            }));
-          },
-        });
+        try {
+          return await downloadSongOffline({
+            userId: uid,
+            song,
+            audioUrl,
+            coverUrl: coverUrl ?? null,
+            onProgress: (pct) => {
+              if (activeUserIdRef.current !== uid) return;
+              setDownloadStates((prev) => ({
+                ...prev,
+                [song.id]: { status: 'downloading', progressPct: pct },
+              }));
+            },
+          });
+        } catch (err) {
+          const needsRefresh = Boolean((err as { needsUrlRefresh?: boolean } | null)?.needsUrlRefresh);
+          if (
+            allowRefreshRetry &&
+            needsRefresh &&
+            (typeof navigator === 'undefined' || navigator.onLine !== false)
+          ) {
+            return await runAttempt(false);
+          }
+          throw err;
+        }
+      };
+
+      try {
+        const record = await runAttempt(true);
 
         if (activeUserIdRef.current !== uid) return;
 

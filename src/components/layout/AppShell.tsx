@@ -1,40 +1,48 @@
-import type { ReactNode } from 'react';
+import { UserRound } from 'lucide-react';
+import { useEffect, useRef, type ReactNode } from 'react';
+import { useAuth } from '../../context/AuthContext';
+import { useNavigation } from '../../context/NavigationContext';
 import { NetworkStatusBanner } from '../common/NetworkStatusBanner';
 import { BottomNav } from './BottomNav';
 import { MiniPlayer } from './MiniPlayer';
-import { SidebarNav } from './SidebarNav';
+import { SadifyBrand, SidebarNav } from './SidebarNav';
 
-interface AppShellProps {
-  children: ReactNode;
-  hideChrome?: boolean;
-}
-
-export function AppShell({ children, hideChrome = false }: AppShellProps) {
+export function AppShell({ children, hideChrome = false }: { children: ReactNode; hideChrome?: boolean }) {
+  const { user } = useAuth();
+  const { currentScreen, navigate } = useNavigation();
+  const scrollArea = useRef<HTMLElement>(null);
+  useEffect(() => { if (scrollArea.current) scrollArea.current.scrollTop = 0; }, [currentScreen]);
   if (hideChrome) {
     return (
-      <div className="flex h-[100dvh] w-full flex-col overflow-hidden overflow-x-hidden bg-bg-primary pt-safe pb-safe text-text-primary">
+      <div className="sadify-shell flex h-[100dvh] w-full flex-col overflow-hidden pt-safe pb-safe text-text-primary">
         <NetworkStatusBanner />
-        <main className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain">
-          {children}
-        </main>
+        <main className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain">{children}</main>
       </div>
     );
   }
 
   return (
-    <div className="flex h-[100dvh] w-full flex-col overflow-hidden overflow-x-hidden bg-bg-primary text-text-primary">
+    <div className="sadify-shell flex h-[100dvh] w-full flex-col overflow-hidden text-text-primary">
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <SidebarNav />
-        <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain pt-safe md:pt-0">
-          <NetworkStatusBanner />
-          <div className="mx-auto w-full max-w-6xl">{children}</div>
-        </main>
+        <div className="flex min-w-0 flex-1 flex-col pt-safe">
+          <header className="mobile-masthead flex shrink-0 items-center justify-between gap-3 px-4 py-2 lg:hidden">
+            <button type="button" aria-label="SADify home" onClick={() => navigate('HomeDashboard')}><SadifyBrand /></button>
+            <button type="button" aria-label="Profile" className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-bg-surface text-sm font-bold text-accent-primary"
+              onClick={() => navigate('ProfileScreen')}>
+              {user?.display_name ? user.display_name.slice(0, 1).toUpperCase() : <UserRound size={18} aria-hidden />}
+            </button>
+          </header>
+          <main ref={scrollArea} aria-label="SADify content" className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
+            <NetworkStatusBanner />
+            <div className="sadify-content mx-auto w-full">{children}</div>
+          </main>
+        </div>
       </div>
-
-      <div className="shrink-0">
+      <footer className="shrink-0 lg:pb-safe">
         <MiniPlayer />
         <BottomNav />
-      </div>
+      </footer>
     </div>
   );
 }

@@ -27,8 +27,9 @@ export function LibraryTabs() {
           <button
             key={screen}
             type="button"
-            onClick={() => navigate(screen)}
-            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-semibold transition-colors ${
+            aria-current={active ? 'page' : undefined}
+            onClick={() => navigate(screen, screen === 'AllSongsScreen' ? { language: null, genre: null } : undefined)}
+            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-1 text-[11px] sm:px-2 sm:text-xs font-semibold transition-colors ${
               active
                 ? 'bg-accent-primary text-bg-primary shadow-sm'
                 : 'text-text-muted hover:bg-bg-surface hover:text-text-primary'

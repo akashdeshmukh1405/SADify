@@ -90,7 +90,10 @@ export async function getCachedStreamUrl(
       if (isAuthOrRlsFailure(error)) {
         requestSessionRevalidation(true);
       }
-      throw new Error(error.message || 'Failed to resolve presigned stream URL');
+      const status = (error.context as { status?: number } | undefined)?.status;
+      throw new Error(status === 401 || status === 403
+        ? 'Audio access could not be verified. Please sign in again or retry.'
+        : status === 404 ? 'This audio file is unavailable.' : 'Unable to load the audio stream. Tap to retry.');
     }
 
     const parsed = data as {

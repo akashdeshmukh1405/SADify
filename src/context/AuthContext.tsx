@@ -16,8 +16,8 @@ import { isAuthOrRlsFailure, registerSessionRevalidateHandler } from '../lib/aut
 import {
   checkRegistrationAvailability,
   fetchUserProfile,
+  invokeLoginWithIdentifier,
   invokeManageUsers,
-  lookupEmailByIdentifier,
   requestAdminPasswordResetInDb,
 } from '../lib/database';
 import {
@@ -56,6 +56,7 @@ export interface AuthContextValue {
   register: (input: RegisterInput) => Promise<AuthActionResult>;
   requestAdminPasswordReset: (identifier: string) => Promise<AuthActionResult>;
   completeMandatoryPasswordChange: (
+    currentPassword: string,
     newPassword: string,
     confirmPassword: string
   ) => Promise<AuthActionResult>;
@@ -445,17 +446,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       !user.must_change_password
   );
 
-  const resolveApprovedUser = useCallback(
-    async (
-      identifier: string
-    ): Promise<
-      | { ok: true; email: string; devProfile?: UserProfile }
-      | { ok: false; error: string }
-    > => {
+  const login = useCallback(
+    async (identifier: string, password: string): Promise<AuthActionResult> => {
       const trimmed = identifier.trim();
-      if (!trimmed) {
-        return { ok: false, error: 'Enter your Email ID or Mobile Number.' };
+      if (!trimmed || !password.trim()) {
+        return { ok: false, error: 'Enter your Email ID or Mobile Number and password.' };
       }
+
+      setAuthError(null);
 
       if (!isSupabaseConfigured) {
         if (!import.meta.env.DEV) {
@@ -466,87 +464,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (err || !matched) {
           return { ok: false, error: err ?? NOT_FOUND_MSG };
         }
-        return { ok: true, email: matched.email, devProfile: matched };
-      }
-
-      try {
-        const lookup = await lookupEmailByIdentifier(trimmed);
-        const err = getLookupRejectionMessage(lookup);
-        if (err || !lookup) {
-          console.warn('[SADify Auth] Pre-login identifier lookup rejected:', {
-            identifierType: trimmed.includes('@') ? 'email' : 'mobile',
-            found: Boolean(lookup),
-            status: lookup?.status ?? null,
-            isActive: lookup?.is_active ?? null,
-          });
-          return { ok: false, error: err ?? NOT_FOUND_MSG };
-        }
-        return { ok: true, email: lookup.email };
-      } catch (err) {
-        const errObj = err as { code?: string; status?: number; message?: string } | null;
-        console.error('[SADify Auth] Identifier lookup failed:', {
-          identifierType: trimmed.includes('@') ? 'email' : 'mobile',
-          code: errObj?.code ?? null,
-          status: errObj?.status ?? null,
-          message: errObj?.message ?? String(err),
-        });
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : 'Unable to look up account.',
-        };
-      }
-    },
-    []
-  );
-
-  const login = useCallback(
-    async (identifier: string, password: string): Promise<AuthActionResult> => {
-      if (!identifier.trim() || !password.trim()) {
-        return { ok: false, error: 'Enter your Email ID or Mobile Number and password.' };
-      }
-
-      setAuthError(null);
-
-      const resolved = await resolveApprovedUser(identifier);
-      if (!resolved.ok) {
-        return { ok: false, error: resolved.error };
-      }
-
-      if (!isSupabaseConfigured) {
-        if (!verifyDevPassword(resolved.email, password)) {
+        if (!verifyDevPassword(matched.email, password)) {
           return { ok: false, error: 'Incorrect password.' };
         }
-        setUser(resolved.devProfile ?? null);
+        setUser(matched);
         return { ok: true };
       }
 
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: resolved.email,
-        password,
+      // Authenticate via rate-limited server endpoint so anonymous callers cannot
+      // enumerate accounts or resolve email/status details prior to password proof.
+      const authRes = await invokeLoginWithIdentifier(trimmed, password);
+      if (!authRes.ok || !authRes.session) {
+        console.warn('[SADify Auth] Server identifier login rejected:', {
+          identifierType: trimmed.includes('@') ? 'email' : 'mobile',
+        });
+        return { ok: false, error: authRes.error ?? 'Invalid login credentials.' };
+      }
+
+      const { data: sessionData, error: sessionErr } = await supabase.auth.setSession({
+        access_token: authRes.session.access_token,
+        refresh_token: authRes.session.refresh_token,
       });
 
-      if (error || !data.user || !data.session) {
-        const errObj = error as { code?: string; status?: number; message?: string } | null;
-        console.warn('[SADify Auth] signInWithPassword failed:', {
-          identifierType: identifier.includes('@') ? 'email' : 'mobile',
-          code: errObj?.code ?? null,
-          status: errObj?.status ?? null,
-          message: errObj?.message ?? 'Missing session',
-        });
+      if (sessionErr || !sessionData.user) {
         return {
           ok: false,
-          error: error?.message || 'Invalid credentials.',
+          error: sessionErr?.message || 'Unable to establish authenticated session.',
         };
       }
 
-      const synced = await syncProfileForUser(data.user.id);
+      const synced = await syncProfileForUser(sessionData.user.id);
       if (!synced.profile) {
         return { ok: false, error: synced.error ?? SUSPENDED_MSG };
       }
 
       return { ok: true };
     },
-    [resolveApprovedUser, syncProfileForUser]
+    [syncProfileForUser]
   );
 
   const register = useCallback(async (input: RegisterInput): Promise<AuthActionResult> => {
@@ -595,6 +549,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     const availability = await checkRegistrationAvailability(email, normalizedMobile);
+    if (availability.error) {
+      return { ok: false, error: availability.error };
+    }
     if (availability.email_taken) {
       return { ok: false, error: 'An account with this Email ID is already registered.' };
     }
@@ -697,7 +654,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const completeMandatoryPasswordChange = useCallback(
-    async (newPassword: string, confirmPassword: string): Promise<AuthActionResult> => {
+    async (currentPassword: string, newPassword: string, confirmPassword: string): Promise<AuthActionResult> => {
       const cleaned = newPassword.trim();
       if (cleaned.length < 6) {
         return { ok: false, error: 'New password must be at least 6 characters.' };
@@ -720,6 +677,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       const res = await invokeManageUsers({
         action: 'complete_mandatory_password_change',
+        current_password: currentPassword,
         new_password: cleaned,
       });
 
@@ -728,11 +686,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       const { error: refreshErr } = await supabase.auth.refreshSession();
-      if (refreshErr) {
-        // Session refresh is best-effort; fallback to fetching fresh profile
+      if (refreshErr && user.email) {
+        // Re-authenticate cleanly if updating password invalidated the prior refresh token
+        await supabase.auth.signInWithPassword({
+          email: user.email,
+          password: cleaned,
+        });
       }
 
-      const synced = await syncProfileForUser(user.id);
+      const synced = await syncProfileForUser(user.id, { forceOnline: true });
       if (!synced.profile) {
         return { ok: false, error: synced.error ?? 'Unable to verify updated profile.' };
       }

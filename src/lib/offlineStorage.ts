@@ -1,31 +1,59 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import type { DownloadedSongRecord, Song } from '../types';
 
+interface NativeOfflineTrackRow {
+  userId: string;
+  songId: string;
+  fileHash: string;
+  songJson: string;
+  audioPath: string;
+  audioUri: string;
+  coverPath: string | null;
+  coverUri: string | null;
+  expectedBytes: number;
+  audioSizeBytes: number;
+  coverSizeBytes: number;
+  totalBytes: number;
+  status: 'queued' | 'downloading' | 'completed' | 'failed';
+  progressPct: number;
+  bytesDownloaded: number;
+  errorMessage: string | null;
+  downloadedAt: string;
+}
+
 interface SadifyOfflineNativePlugin {
-  downloadToPrivateStorage(options: {
+  enqueuePrivateDownload(options: {
     userId: string;
     songId: string;
     fileHash: string;
+    songTitle: string;
+    songJson: string;
     audioUrl: string;
     coverUrl?: string;
     extension?: string;
+    expectedBytes?: number;
   }): Promise<{
-    audioPath: string;
-    audioUri: string;
-    audioSizeBytes: number;
-    coverPath: string | null;
-    coverUri: string | null;
-    coverSizeBytes: number;
+    enqueued: boolean;
+    alreadyDownloaded: boolean;
+    record?: NativeOfflineTrackRow;
+  }>;
+  listNativeDownloads(options: {
+    userId: string;
+  }): Promise<{
+    records: NativeOfflineTrackRow[];
+    states: NativeOfflineTrackRow[];
   }>;
   cancelPrivateDownload(options: { userId: string; songId: string }): Promise<void>;
   deletePrivateTrack(options: {
     userId: string;
+    songId?: string;
     audioPath?: string;
     coverPath?: string | null;
   }): Promise<void>;
   checkPrivateFileExists(options: {
     userId: string;
-    audioPath: string;
+    songId?: string;
+    audioPath?: string;
     coverPath?: string | null;
   }): Promise<{
     exists: boolean;
@@ -46,11 +74,24 @@ interface SadifyOfflineNativePlugin {
       totalBytes: number;
     }) => void
   ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'downloadCompleted',
+    listenerFunc: (data: NativeOfflineTrackRow) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'downloadFailed',
+    listenerFunc: (data: {
+      userId: string;
+      songId: string;
+      errorMessage: string;
+      needsUrlRefresh?: boolean;
+      cancelled?: boolean;
+    }) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 const SadifyAudioOffline = registerPlugin<SadifyOfflineNativePlugin>('SadifyAudio');
 
-const NATIVE_INDEX_KEY_PREFIX = 'sadify_native_downloads_v1_';
 const IDB_NAME = 'sadify_offline_db';
 const IDB_VERSION = 1;
 const STORE_RECORDS = 'records';
@@ -93,26 +134,41 @@ function getExtensionFromSong(song: Song, audioUrl: string): string {
   return 'mp3';
 }
 
-function readNativeIndex(userId: string): DownloadedSongRecord[] {
-  if (typeof window === 'undefined' || !userId) return [];
+function nativeRowToRecord(row: NativeOfflineTrackRow): DownloadedSongRecord | null {
   try {
-    const raw = window.localStorage.getItem(`${NATIVE_INDEX_KEY_PREFIX}${userId}`);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as DownloadedSongRecord[];
-    return Array.isArray(parsed) ? parsed : [];
+    const parsedSong = JSON.parse(row.songJson) as Song;
+    if (!parsedSong?.id) return null;
+    const record: DownloadedSongRecord = {
+      userId: row.userId,
+      song: {
+        ...parsedSong,
+        cover_url: undefined,
+        stream_url: undefined,
+      },
+      fileHash: row.fileHash || parsedSong.file_hash || parsedSong.id,
+      audioSizeBytes: row.audioSizeBytes,
+      coverSizeBytes: row.coverSizeBytes,
+      totalBytes: row.totalBytes || row.audioSizeBytes + row.coverSizeBytes,
+      downloadedAt: row.downloadedAt,
+      audioPath: row.audioPath,
+      audioUri: row.audioUri,
+      coverPath: row.coverPath ?? null,
+      coverUri: row.coverUri ?? null,
+      storageBackend: 'android-private',
+    };
+    if (record.coverUri) {
+      peekCoverMap.set(
+        makeCompositeKey(row.userId, parsedSong.id),
+        Capacitor.convertFileSrc(record.coverUri)
+      );
+    }
+    return record;
   } catch {
-    return [];
+    return null;
   }
 }
 
-function writeNativeIndex(userId: string, records: DownloadedSongRecord[]): void {
-  if (typeof window === 'undefined' || !userId) return;
-  try {
-    window.localStorage.setItem(`${NATIVE_INDEX_KEY_PREFIX}${userId}`, JSON.stringify(records));
-  } catch {
-    // Ignore storage quota warning
-  }
-}
+const nativePathCache = new Map<string, { audioPath: string; coverPath: string | null }>();
 
 function openOfflineDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -237,66 +293,58 @@ export function revokeAllOfflineObjectUrls(): void {
 export function peekOfflineCoverUrl(userId: string | null | undefined, songId: string): string | null {
   if (!userId || !songId) return null;
   const compositeKey = makeCompositeKey(userId, songId);
-  const mem = peekCoverMap.get(compositeKey);
-  if (mem) return mem;
+  return peekCoverMap.get(compositeKey) ?? null;
+}
 
-  if (Capacitor.isNativePlatform()) {
-    const rec = readNativeIndex(userId).find((r) => r.song.id === songId);
-    if (rec?.coverUri) {
-      const converted = Capacitor.convertFileSrc(rec.coverUri);
-      peekCoverMap.set(compositeKey, converted);
-      return converted;
+export async function listNativeDownloadSnapshot(userId: string): Promise<{
+  records: DownloadedSongRecord[];
+  states: Record<string, { status: 'queued' | 'downloading' | 'downloaded' | 'failed'; progressPct: number; errorMessage?: string }>;
+}> {
+  if (!userId || !Capacitor.isNativePlatform()) {
+    return { records: [], states: {} };
+  }
+
+  const res = await SadifyAudioOffline.listNativeDownloads({ userId });
+  const records: DownloadedSongRecord[] = [];
+  for (const row of res.records ?? []) {
+    const mapped = nativeRowToRecord(row);
+    if (mapped) {
+      nativePathCache.set(makeCompositeKey(userId, mapped.song.id), {
+        audioPath: row.audioPath,
+        coverPath: row.coverPath ?? null,
+      });
+      records.push(mapped);
     }
   }
 
-  return null;
+  const states: Record<
+    string,
+    { status: 'queued' | 'downloading' | 'downloaded' | 'failed'; progressPct: number; errorMessage?: string }
+  > = {};
+  for (const row of res.states ?? []) {
+    if (row.status === 'completed') {
+      states[row.songId] = { status: 'downloaded', progressPct: 100 };
+    } else {
+      states[row.songId] = {
+        status: row.status,
+        progressPct: row.progressPct ?? 0,
+        errorMessage: row.errorMessage ?? undefined,
+      };
+    }
+  }
+
+  return {
+    records: records.sort((a, b) => b.downloadedAt.localeCompare(a.downloadedAt)),
+    states,
+  };
 }
 
 export async function listUserDownloads(userId: string): Promise<DownloadedSongRecord[]> {
   if (!userId) return [];
 
   if (Capacitor.isNativePlatform()) {
-    const records = readNativeIndex(userId);
-    const verified: DownloadedSongRecord[] = [];
-    let dirty = false;
-
-    for (const rec of records) {
-      if (!rec.audioPath) {
-        dirty = true;
-        continue;
-      }
-      try {
-        const check = await SadifyAudioOffline.checkPrivateFileExists({
-          userId,
-          audioPath: rec.audioPath,
-          coverPath: rec.coverPath ?? null,
-        });
-        if (check.exists && check.audioUri) {
-          const updated: DownloadedSongRecord = {
-            ...rec,
-            audioUri: check.audioUri,
-            coverUri: check.coverUri ?? null,
-          };
-          if (updated.coverUri) {
-            peekCoverMap.set(
-              makeCompositeKey(userId, rec.song.id),
-              Capacitor.convertFileSrc(updated.coverUri)
-            );
-          }
-          verified.push(updated);
-        } else {
-          dirty = true;
-        }
-      } catch {
-        verified.push(rec);
-      }
-    }
-
-    if (dirty) {
-      writeNativeIndex(userId, verified);
-    }
-
-    return verified.sort((a, b) => b.downloadedAt.localeCompare(a.downloadedAt));
+    const snap = await listNativeDownloadSnapshot(userId);
+    return snap.records;
   }
 
   return idbGetAllForUser(userId);
@@ -313,20 +361,17 @@ export async function resolveOfflineMediaUrls(
   const compositeKey = makeCompositeKey(userId, songId);
 
   if (Capacitor.isNativePlatform()) {
-    const rec = readNativeIndex(userId).find((r) => r.song.id === songId);
-    if (!rec || !rec.audioPath) {
-      return { audioUrl: null, coverUrl: null };
-    }
+    const cachedPaths = nativePathCache.get(compositeKey);
     try {
       const check = await SadifyAudioOffline.checkPrivateFileExists({
         userId,
-        audioPath: rec.audioPath,
-        coverPath: rec.coverPath ?? null,
+        songId,
+        audioPath: cachedPaths?.audioPath,
+        coverPath: cachedPaths?.coverPath ?? null,
       });
       if (!check.exists || !check.audioUri) {
         return { audioUrl: null, coverUrl: null };
       }
-      // ExoPlayer Media3 consumes raw file:// URI directly, while UI <img> tags can use convertFileSrc
       if (check.coverUri) {
         peekCoverMap.set(compositeKey, Capacitor.convertFileSrc(check.coverUri));
       }
@@ -335,10 +380,7 @@ export async function resolveOfflineMediaUrls(
         coverUrl: check.coverUri ?? null,
       };
     } catch {
-      return {
-        audioUrl: rec.audioUri ?? null,
-        coverUrl: rec.coverUri ?? null,
-      };
+      return { audioUrl: null, coverUrl: null };
     }
   }
 
@@ -370,7 +412,21 @@ async function fetchStreamWithProgress(
   signal: AbortSignal,
   onProgress: (pct: number) => void
 ): Promise<Blob> {
-  const response = await fetch(url, { signal });
+  let response: Response;
+  try {
+    response = await fetch(url, { signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+      throw new Error(
+        'Browser download blocked by storage CORS or network policy. Use the SADify Android APK or verify R2 CORS includes this domain.'
+      );
+    }
+    throw new Error('Internet connection lost during download.');
+  }
+
   if (!response.ok) {
     throw new Error(`Download failed with HTTP ${response.status}`);
   }
@@ -433,60 +489,89 @@ export async function downloadSongOffline(params: {
   const fileHash = song.file_hash || song.id;
 
   if (Capacitor.isNativePlatform()) {
-    let progressHandle: PluginListenerHandle | null = null;
-    try {
-      progressHandle = await SadifyAudioOffline.addListener('downloadProgress', (ev) => {
-        if (ev.userId === userId && ev.songId === song.id) {
-          onProgress(ev.progressPct);
+    return await new Promise<DownloadedSongRecord>((resolve, reject) => {
+      const handles: PluginListenerHandle[] = [];
+      let settled = false;
+
+      const cleanup = () => {
+        for (const h of handles) {
+          void h.remove();
         }
-      });
-
-      const nativeResult = await SadifyAudioOffline.downloadToPrivateStorage({
-        userId,
-        songId: song.id,
-        fileHash,
-        audioUrl,
-        coverUrl: coverUrl ?? '',
-        extension: ext,
-      });
-
-      const record: DownloadedSongRecord = {
-        userId,
-        song: {
-          ...song,
-          cover_url: undefined,
-          stream_url: undefined,
-        },
-        fileHash,
-        audioSizeBytes: nativeResult.audioSizeBytes,
-        coverSizeBytes: nativeResult.coverSizeBytes,
-        totalBytes: nativeResult.audioSizeBytes + nativeResult.coverSizeBytes,
-        downloadedAt: new Date().toISOString(),
-        audioPath: nativeResult.audioPath,
-        audioUri: nativeResult.audioUri,
-        coverPath: nativeResult.coverPath,
-        coverUri: nativeResult.coverUri,
-        storageBackend: 'android-private',
       };
 
-      const nextList = [
-        record,
-        ...readNativeIndex(userId).filter((r) => r.song.id !== song.id),
-      ];
-      writeNativeIndex(userId, nextList);
+      void (async () => {
+        try {
+          handles.push(
+            await SadifyAudioOffline.addListener('downloadProgress', (ev) => {
+              if (ev.userId === userId && ev.songId === song.id) {
+                onProgress(ev.progressPct);
+              }
+            })
+          );
+          handles.push(
+            await SadifyAudioOffline.addListener('downloadCompleted', (row) => {
+              if (settled || row.userId !== userId || row.songId !== song.id) return;
+              const mapped = nativeRowToRecord(row);
+              if (mapped) {
+                settled = true;
+                nativePathCache.set(makeCompositeKey(userId, song.id), {
+                  audioPath: row.audioPath,
+                  coverPath: row.coverPath ?? null,
+                });
+                cleanup();
+                onProgress(100);
+                resolve(mapped);
+              }
+            })
+          );
+          handles.push(
+            await SadifyAudioOffline.addListener('downloadFailed', (ev) => {
+              if (settled || ev.userId !== userId || ev.songId !== song.id) return;
+              settled = true;
+              cleanup();
+              const err = new Error(ev.errorMessage || 'Native download failed') as Error & {
+                needsUrlRefresh?: boolean;
+              };
+              err.needsUrlRefresh = Boolean(ev.needsUrlRefresh);
+              reject(err);
+            })
+          );
 
-      if (record.coverUri) {
-        peekCoverMap.set(
-          makeCompositeKey(userId, song.id),
-          Capacitor.convertFileSrc(record.coverUri)
-        );
-      }
+          const cleanSong: Song = {
+            ...song,
+            cover_url: undefined,
+            stream_url: undefined,
+          };
+          const enqueueRes = await SadifyAudioOffline.enqueuePrivateDownload({
+            userId,
+            songId: song.id,
+            fileHash,
+            songTitle: song.title,
+            songJson: JSON.stringify(cleanSong),
+            audioUrl,
+            coverUrl: coverUrl ?? '',
+            extension: ext,
+            expectedBytes: song.file_size_bytes || 0,
+          });
 
-      onProgress(100);
-      return record;
-    } finally {
-      void progressHandle?.remove();
-    }
+          if (!settled && enqueueRes.alreadyDownloaded && enqueueRes.record) {
+            const mapped = nativeRowToRecord(enqueueRes.record);
+            if (mapped) {
+              settled = true;
+              cleanup();
+              onProgress(100);
+              resolve(mapped);
+            }
+          }
+        } catch (err) {
+          if (!settled) {
+            settled = true;
+            cleanup();
+            reject(err);
+          }
+        }
+      })();
+    });
   }
 
   // Web / iOS / Desktop PWA path using persistent IndexedDB
@@ -576,21 +661,62 @@ export async function cancelOfflineDownload(userId: string, songId: string): Pro
   }
 }
 
+export async function subscribeNativeDownloadEvents(handlers: {
+  userId: string;
+  onProgress: (songId: string, pct: number) => void;
+  onCompleted: (record: DownloadedSongRecord) => void;
+  onFailed: (songId: string, errorMessage: string, cancelled?: boolean) => void;
+}): Promise<() => void> {
+  if (!Capacitor.isNativePlatform() || !handlers.userId) {
+    return () => undefined;
+  }
+
+  const handles = await Promise.all([
+    SadifyAudioOffline.addListener('downloadProgress', (ev) => {
+      if (ev.userId === handlers.userId) {
+        handlers.onProgress(ev.songId, ev.progressPct);
+      }
+    }),
+    SadifyAudioOffline.addListener('downloadCompleted', (row) => {
+      if (row.userId !== handlers.userId) return;
+      const mapped = nativeRowToRecord(row);
+      if (mapped) {
+        nativePathCache.set(makeCompositeKey(handlers.userId, mapped.song.id), {
+          audioPath: row.audioPath,
+          coverPath: row.coverPath ?? null,
+        });
+        handlers.onCompleted(mapped);
+      }
+    }),
+    SadifyAudioOffline.addListener('downloadFailed', (ev) => {
+      if (ev.userId === handlers.userId) {
+        handlers.onFailed(ev.songId, ev.errorMessage, ev.cancelled);
+      }
+    }),
+  ]);
+
+  return () => {
+    for (const h of handles) {
+      void h.remove();
+    }
+  };
+}
+
 export async function removeOfflineDownload(
   userId: string,
   record: DownloadedSongRecord
 ): Promise<void> {
   const compositeKey = makeCompositeKey(userId, record.song.id);
   revokeCachedObjectUrls(compositeKey);
+  nativePathCache.delete(compositeKey);
 
   if (Capacitor.isNativePlatform()) {
     await SadifyAudioOffline.deletePrivateTrack({
       userId,
+      songId: record.song.id,
       audioPath: record.audioPath ?? '',
       coverPath: record.coverPath ?? null,
     });
-    const nextList = readNativeIndex(userId).filter((r) => r.song.id !== record.song.id);
-    writeNativeIndex(userId, nextList);
     return;
   }
 
@@ -613,8 +739,7 @@ export async function getOfflineStorageStats(userId: string): Promise<{
         persisted: true,
       };
     } catch {
-      const sum = readNativeIndex(userId).reduce((acc, r) => acc + r.totalBytes, 0);
-      return { usedBytes: sum, persisted: true };
+      return { usedBytes: 0, persisted: true };
     }
   }
 

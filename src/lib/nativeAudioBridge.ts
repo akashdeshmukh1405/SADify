@@ -8,6 +8,7 @@ import {
   type VisualizerFrame,
 } from './soundStudio';
 import { getPeekCachedAudioUrl, getPeekCachedCoverUrl } from './urlCache';
+import { isSupabaseConfigured, supabase } from './supabase';
 import { WebAudioStudioEngine } from './webAudioStudio';
 
 export type StateChangeListener = (state: PlaybackState) => void;
@@ -51,6 +52,7 @@ interface NativeTrackPayload {
   artist: string;
   album: string;
   streamUrl: string;
+  catalogueAudioKey: string;
   coverUrl: string;
   durationSeconds: number;
 }
@@ -68,6 +70,7 @@ interface NativeStatePayload {
 }
 
 interface SadifyAudioPlugin {
+  configureCatalogueStreaming(options: { origin?: string; publicKey?: string; accessToken?: string }): Promise<void>;
   loadAndPlay(options: {
     tracks: NativeTrackPayload[];
     startIndex: number;
@@ -233,6 +236,7 @@ function serializeTrackPayload(
     title: song.title,
     artist: song.artist,
     album: song.album,
+    catalogueAudioKey: song.audio_r2_key || '',
     streamUrl:
       streamUrlOverride ||
       song.stream_url ||
@@ -272,6 +276,11 @@ class CapacitorNativeAudioBridge implements NativeAudioBridge {
     this.retryAttemptedForTrack = false;
 
     this.attachNativeListeners();
+    if (isSupabaseConfigured) {
+      supabase.auth.onAuthStateChange((_event, session) => {
+        void this.configureCatalogueStreaming(session?.access_token).catch(() => undefined);
+      });
+    }
   }
 
   setStreamUrlResolver(resolver: StreamUrlResolver | null): void {
@@ -280,6 +289,14 @@ class CapacitorNativeAudioBridge implements NativeAudioBridge {
 
   setLocalTrackResolver(resolver: StreamUrlResolver | null): void {
     this.localTrackResolver = resolver;
+  }
+
+  private configureCatalogueStreaming(accessToken?: string): Promise<void> {
+    return SadifyAudio.configureCatalogueStreaming(accessToken ? {
+      origin: import.meta.env.VITE_SUPABASE_URL?.trim(),
+      publicKey: import.meta.env.VITE_SUPABASE_ANON_KEY?.trim(),
+      accessToken,
+    } : {});
   }
 
   private attachNativeListeners(): void {
@@ -313,9 +330,6 @@ class CapacitorNativeAudioBridge implements NativeAudioBridge {
       });
       this.emitTrack(resolvedSong, currentIndex);
 
-      if (resolvedSong && !resolvedSong.stream_url && !getPeekCachedAudioUrl(resolvedSong.audio_r2_key)) {
-        void this.resolveAndPatchTrack(currentIndex, resolvedSong, false);
-      }
     });
 
     void SadifyAudio.addListener('playerError', ({ message, isNetworkError }) => {
@@ -366,31 +380,21 @@ class CapacitorNativeAudioBridge implements NativeAudioBridge {
     });
   }
 
-  private async resolveAndPatchTrack(
-    index: number,
-    song: Song,
-    forceRefresh: boolean
-  ): Promise<void> {
-    if (!this.streamUrlResolver) return;
-    try {
-      const resolved = await this.streamUrlResolver(song, { forceRefresh });
-      if (!resolved.streamUrl) return;
-      await this.updateQueuedTrackUrl(index, song, resolved.streamUrl, resolved.coverUrl);
-    } catch {
-      // Ignore silent patch errors
-    }
-  }
-
   private async handleNativeError(message: string, isNetworkError = false): Promise<void> {
     const song = this.state.currentSong;
     const index = this.state.currentIndex;
 
-    if (song && index >= 0 && !this.retryAttemptedForTrack && this.streamUrlResolver) {
+    if (song && index >= 0 && !this.retryAttemptedForTrack) {
       this.retryAttemptedForTrack = true;
       const resumeAt = this.state.positionSeconds;
       try {
-        const resolved = await this.streamUrlResolver(song, { forceRefresh: true });
-        if (resolved.streamUrl) {
+        const localRes = this.localTrackResolver ? await this.localTrackResolver(song) : null;
+        const resolved = localRes?.streamUrl
+          ? localRes
+          : (typeof navigator === 'undefined' || navigator.onLine !== false) && this.streamUrlResolver
+            ? await this.streamUrlResolver(song, { forceRefresh: true })
+            : null;
+        if (resolved?.streamUrl) {
           await SadifyAudio.updateTrackStreamUrl({
             index,
             track: serializeTrackPayload(song, resolved.streamUrl, resolved.coverUrl),
@@ -432,14 +436,17 @@ class CapacitorNativeAudioBridge implements NativeAudioBridge {
     });
 
     try {
-      if (this.streamUrlResolver) {
-        const resolved = await this.streamUrlResolver(song, { forceRefresh: true });
-        if (resolved.streamUrl) {
-          await SadifyAudio.updateTrackStreamUrl({
-            index,
-            track: serializeTrackPayload(song, resolved.streamUrl, resolved.coverUrl),
-          });
-        }
+      const localRes = this.localTrackResolver ? await this.localTrackResolver(song) : null;
+      const resolved = localRes?.streamUrl
+        ? localRes
+        : (typeof navigator === 'undefined' || navigator.onLine !== false) && this.streamUrlResolver
+          ? await this.streamUrlResolver(song, { forceRefresh: true })
+          : null;
+      if (resolved?.streamUrl) {
+        await SadifyAudio.updateTrackStreamUrl({
+          index,
+          track: serializeTrackPayload(song, resolved.streamUrl, resolved.coverUrl),
+        });
       }
       if (resumeAt > 0) {
         await SadifyAudio.seekTo({ positionSeconds: resumeAt });
@@ -537,12 +544,17 @@ class CapacitorNativeAudioBridge implements NativeAudioBridge {
       })
     );
 
-    const nativeState = await SadifyAudio.loadAndPlay({
-      tracks: payloadTracks,
-      startIndex: activeIndex,
-      autoPlay,
-    });
-    this.applyNativeState(nativeState);
+    try {
+      if (isSupabaseConfigured && payloadTracks.some((track) => !track.streamUrl && track.catalogueAudioKey)) {
+        const { data } = await supabase.auth.getSession();
+        await this.configureCatalogueStreaming(data.session?.access_token);
+      }
+      const nativeState = await SadifyAudio.loadAndPlay({ tracks: payloadTracks, startIndex: activeIndex, autoPlay });
+      this.applyNativeState(nativeState);
+    } catch {
+      this.updateState({ status: 'error', isPlaying: false, isBuffering: false, errorMessage: 'Unable to start native playback. Tap to retry.' });
+      return;
+    }
     this.emitTrack(activeQueue[activeIndex], activeIndex);
     if (this.latestStudioSettings) {
       void this.setSoundStudioSettings(this.latestStudioSettings);

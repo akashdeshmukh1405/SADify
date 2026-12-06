@@ -6,12 +6,12 @@ export function formatDuration(seconds: number): string {
 }
 
 export function formatBytesToGB(bytes: number, decimals = 2): string {
-  const gb = bytes / (1024 * 1024 * 1024);
+  const gb = bytes / 1_000_000_000;
   return `${gb.toFixed(decimals)} GB`;
 }
 
 export function formatBytesToMB(bytes: number): string {
-  const mb = bytes / (1024 * 1024);
+  const mb = bytes / 1_000_000;
   return `${mb.toFixed(1)} MB`;
 }
 

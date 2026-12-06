@@ -1,9 +1,13 @@
+import { songSearchText } from '../lib/songClassification';
 import { Capacitor } from '@capacitor/core';
 import {
+  AlertCircle,
   CheckCircle2,
+  Clock,
   Download,
   HardDrive,
   Play,
+  RotateCcw,
   Search,
   Shuffle,
   Trash2,
@@ -13,6 +17,7 @@ import { useMemo, useState } from 'react';
 import { LibraryTabs } from '../components/common/LibraryTabs';
 import { SongRow } from '../components/common/SongRow';
 import { useDownloads } from '../context/DownloadContext';
+import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { formatBytesToGB, formatBytesToMB } from '../lib/format';
 import { nativeAudioBridge } from '../lib/nativeAudioBridge';
@@ -25,11 +30,27 @@ export function DownloadsScreen() {
     availableStorageBytes,
     isPersistentStorage,
     loadingDownloads,
+    retryDownload,
+    cancelDownload,
     removeDownload,
   } = useDownloads();
+  const { songs } = useLibrary();
   const { playSong } = usePlayer();
 
   const [query, setQuery] = useState('');
+
+  const queuedOrFailedItems = useMemo(() => {
+    const songMap = new Map(songs.map((s) => [s.id, s]));
+    return Object.entries(downloadStates)
+      .filter(
+        ([, st]) => st.status === 'downloading' || st.status === 'queued' || st.status === 'failed'
+      )
+      .map(([songId, st]) => ({
+        songId,
+        song: songMap.get(songId) ?? null,
+        state: st,
+      }));
+  }, [downloadStates, songs]);
 
   const activeDownloadsCount = useMemo(
     () =>
@@ -41,13 +62,12 @@ export function DownloadsScreen() {
 
   const filteredRecords = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return downloads;
-    return downloads.filter((rec) => {
-      const s = rec.song;
-      const haystack = `${s.title} ${s.artist} ${s.album ?? ''} ${s.language ?? ''} ${s.genre ?? ''}`.toLowerCase();
-      return haystack.includes(q);
-    });
-  }, [downloads, query]);
+    const currentSongs = new Map(songs.map((song) => [song.id, song]));
+    return downloads.map((record) => {
+      const song = currentSongs.get(record.song.id);
+      return song ? { ...record, song: { ...record.song, language: song.language, genre: song.genre, import_metadata: song.import_metadata } } : record;
+    }).filter((record) => !q || songSearchText(record.song).includes(q));
+  }, [downloads, query, songs]);
 
   const filteredSongs = useMemo(
     () => filteredRecords.map((r) => r.song),
@@ -78,7 +98,7 @@ export function DownloadsScreen() {
     <div className="space-y-4 px-4 pb-6 pt-4 md:px-6 lg:px-8">
       <header className="flex items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-text-primary">Downloads</h1>
+          <h1 className="text-3xl font-extrabold tracking-tight md:text-5xl text-text-primary">Downloads</h1>
           <p className="text-xs text-text-muted">Private offline music saved for your account</p>
         </div>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-bg-elevated px-3 py-1 text-xs font-semibold text-accent-primary">
@@ -145,7 +165,7 @@ export function DownloadsScreen() {
           type="button"
           disabled={filteredSongs.length === 0}
           onClick={() => void handlePlayAll(false)}
-          className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#10B981] px-4 text-sm font-semibold text-[#0B0D12] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-accent-primary px-4 text-sm font-semibold text-bg-primary transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Play className="h-4 w-4 fill-current" />
           Play Offline
@@ -155,12 +175,71 @@ export function DownloadsScreen() {
           type="button"
           disabled={filteredSongs.length === 0}
           onClick={() => void handlePlayAll(true)}
-          className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl border border-[#10B981]/40 bg-[#10B981]/15 px-4 text-sm font-semibold text-[#10B981] transition-colors hover:bg-[#10B981]/25 disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl border border-accent-primary/40 bg-accent-primary/15 px-4 text-sm font-semibold text-accent-primary transition-colors hover:bg-accent-primary/25 disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Shuffle className="h-4 w-4" />
           Shuffle
         </button>
       </div>
+
+      {/* Active Queue & Retryable Failed Downloads */}
+      {queuedOrFailedItems.length > 0 && (
+        <section className="space-y-2 rounded-3xl border border-white/10 bg-bg-elevated p-4">
+          <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">
+            Download Queue ({queuedOrFailedItems.length})
+          </p>
+          <div className="space-y-2">
+            {queuedOrFailedItems.map(({ songId, song, state }) => (
+              <div
+                key={songId}
+                className="flex items-center justify-between gap-3 rounded-2xl border border-white/5 bg-bg-primary px-3.5 py-2.5"
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  {state.status === 'failed' ? (
+                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                  ) : state.status === 'queued' ? (
+                    <Clock className="h-4 w-4 shrink-0 text-amber-300" />
+                  ) : (
+                    <Download className="h-4 w-4 shrink-0 text-accent-primary" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-semibold text-text-primary">
+                      {song?.title ?? songId}
+                    </p>
+                    <p className="truncate text-[11px] text-text-muted">
+                      {state.status === 'failed'
+                        ? state.errorMessage || 'Download failed'
+                        : state.status === 'queued'
+                          ? 'Queued for download...'
+                          : `Downloading ${state.progressPct}%`}
+                    </p>
+                  </div>
+                </div>
+
+                {state.status === 'failed' && song ? (
+                  <button
+                    type="button"
+                    onClick={() => void retryDownload(song)}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-accent-primary/40 bg-accent-primary/15 px-3 text-xs font-semibold text-accent-primary"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Retry
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void cancelDownload(songId)}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-white/10 px-3 text-xs text-text-muted hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    Cancel
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Downloaded Songs List */}
       <div>

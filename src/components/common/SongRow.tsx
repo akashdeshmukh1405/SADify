@@ -1,3 +1,4 @@
+import { getSongLanguage, getSongMood } from '../../lib/songClassification';
 import {
   Download,
   Heart,
@@ -36,6 +37,8 @@ export function SongRow({ song, queueContext, showMenu = true }: SongRowProps) {
   const {
     currentSong,
     isPlaying,
+    canPlaySong,
+    isOfflinePlayback,
     playSong,
     togglePlayPause,
     playNextInQueue,
@@ -47,6 +50,7 @@ export function SongRow({ song, queueContext, showMenu = true }: SongRowProps) {
   const [menuOpen, setMenuOpen] = useState(false);
 
   const isCurrent = currentSong?.id === song.id;
+  const unavailable = !canPlaySong(song.id);
   const liked = isFavorite(song.id);
   const dlState = getDownloadState(song.id);
 
@@ -60,19 +64,21 @@ export function SongRow({ song, queueContext, showMenu = true }: SongRowProps) {
 
   return (
     <div
-      className={`relative flex items-center gap-2.5 rounded-2xl border p-2 transition-colors ${
+      className={`relative flex items-center gap-1.5 rounded-xl border px-2 py-1.5 transition-colors ${
         isCurrent
           ? 'border-accent-primary/40 bg-bg-surface/90'
-          : 'border-white/5 bg-bg-elevated hover:bg-bg-surface/60'
+          : 'border-transparent hover:bg-bg-surface/60'
       }`}
     >
       <button
         type="button"
         onClick={handleRowPlay}
-        className="flex min-h-[44px] min-w-0 flex-1 items-center gap-3 text-left"
+        disabled={unavailable}
+        title={unavailable ? 'Download this track to listen offline' : undefined}
+        className="flex min-h-[44px] min-w-0 flex-1 items-center gap-3 text-left disabled:opacity-50"
       >
         <div className="relative shrink-0">
-          <ArtworkTile song={song} size="sm" />
+          <ArtworkTile song={song} size="sm" offlineOnly={isOfflinePlayback} />
           {isCurrent && (
             <span className="absolute inset-0 flex items-center justify-center rounded-xl bg-black/45 text-accent-primary">
               {isPlaying ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current" />}
@@ -89,12 +95,12 @@ export function SongRow({ song, queueContext, showMenu = true }: SongRowProps) {
             {song.title}
           </p>
           <p className="truncate text-xs text-text-muted">{song.artist}</p>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          <div className="mt-1 hidden flex-wrap items-center gap-1.5 sm:flex">
             <span className="rounded-full bg-accent-primary/15 px-2 py-0.5 text-[10px] font-semibold text-accent-primary">
-              {song.language || 'Hindi'}
+              {getSongLanguage(song)}
             </span>
             <span className="rounded-full bg-bg-surface px-2 py-0.5 text-[10px] font-medium text-text-muted">
-              {song.genre || 'General'}
+              {getSongMood(song)}
             </span>
           </div>
         </div>
@@ -104,7 +110,7 @@ export function SongRow({ song, queueContext, showMenu = true }: SongRowProps) {
         {formatDuration(song.duration_seconds)}
       </span>
 
-      <DownloadButton song={song} />
+      <DownloadButton song={song} offline={isOfflinePlayback} />
 
       <button
         type="button"

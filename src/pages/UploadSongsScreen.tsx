@@ -34,7 +34,7 @@ export function UploadSongsScreen() {
         <div>
           <h1 className="text-xl font-bold tracking-tight text-text-primary">Upload Songs</h1>
           <p className="text-xs text-text-muted">
-            Client-side ID3 extraction, SHA-256 deduplication & bulk staging
+            Add songs or a folder. Review the detected details, then upload.
           </p>
         </div>
       </header>

@@ -1,3 +1,4 @@
+import { getSongLanguage } from '../../lib/songClassification';
 import {
   Activity,
   BarChart3,
@@ -402,7 +403,7 @@ export function UserAnalyticsSection() {
                         {entry.song.title}
                       </p>
                       <p className="truncate text-[11px] text-text-muted">
-                        {entry.song.artist} • {entry.song.language || 'Hindi'}
+                        {entry.song.artist} • {getSongLanguage(entry.song)}
                       </p>
                     </div>
                     <div className="shrink-0 text-right">

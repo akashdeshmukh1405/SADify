@@ -10,7 +10,7 @@ export const corsHeaders = {
 export function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   });
 }
 
@@ -63,7 +63,8 @@ export async function verifyCaller(
   }
 
   const authHeader = req.headers.get('Authorization');
-  if (!authHeader) {
+  const token = authHeader?.match(/^Bearer\s+([^\s,]+)$/i)?.[1];
+  if (!token) {
     return {
       ok: false,
       response: jsonResponse({ error: 'Missing Authorization header' }, 401),
@@ -77,7 +78,7 @@ export async function verifyCaller(
   const {
     data: { user },
     error: authError,
-  } = await callerClient.auth.getUser();
+  } = await callerClient.auth.getUser(token);
 
   if (authError || !user) {
     return {

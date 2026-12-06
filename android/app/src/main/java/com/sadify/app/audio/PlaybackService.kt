@@ -18,6 +18,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -421,7 +422,10 @@ class PlaybackService : MediaSessionService() {
         // OkHttpDataSource handles signed R2 HTTPS URLs (with HTTP Range 206 seeking),
         // while DefaultDataSource delegates local file:// URIs in app private storage seamlessly.
         val okHttpDataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
-        val dataSourceFactory = DefaultDataSource.Factory(this, okHttpDataSourceFactory)
+        val dataSourceFactory = ResolvingDataSource.Factory(
+            DefaultDataSource.Factory(this, okHttpDataSourceFactory),
+            CatalogueStreamResolver(okHttpClient)
+        )
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -436,7 +440,7 @@ class PlaybackService : MediaSessionService() {
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
-                    .setEnableAudioOutputPlaybackParams(enableAudioOutputPlaybackParams)
+                    .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
                     .setAudioProcessors(arrayOf(soundProcessor as AudioProcessor))
                     .build()
             }

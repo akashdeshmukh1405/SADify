@@ -8,6 +8,8 @@ const config: CapacitorConfig = {
     androidScheme: 'https',
   },
   android: {
+    // Keep signed media URLs and in-memory stream authorization out of Android Logcat.
+    loggingBehavior: 'none',
     backgroundColor: '#0B0D12',
     allowMixedContent: false,
   },

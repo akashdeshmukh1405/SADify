@@ -10,6 +10,9 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+build/
+coverage/
+.gradle/
 *.local
 
 # Editor directories and files
@@ -23,20 +26,47 @@ dist-ssr
 *.sln
 *.sw?
 
-# Environment & Android Release Signing Secrets
+# Local environments and configuration
 .env
-.env.local
+.env.*
+!.env.example
 supabase/.temp/
-android/keystore.properties
+local.properties
+keystore.properties
+google-services.json
+
+# Android signing material and build outputs
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.key
+*.pem
 *.apk
+*.aab
+*.aar
+*.dex
+*.idsig
 
-# Backup and environment files
+# Database dumps, backups and local database files
+backup/
+backups/
+db-backup/
+db-backups/
+database-backups/
 *.bak
-.env.*
-!.env.example
-
-*.bak
-.env.*
-!.env.example
+*.backup
+*.dump
+*.dmp
+*.pgdump
+*-backup*.sql
+*_backup*.sql
+*pg_dump*.sql
+*.sql.gz
+*.sql.zip
+*.sql.zst
+*.sql.bz2
+*.sql.xz
+*.sqlite
+*.sqlite3
+*.db

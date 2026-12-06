@@ -1,3 +1,4 @@
+import { classifySong } from './songClassification';
 import type { Song } from '../types';
 import { compressCoverImage } from './audioMetadata';
 import { isSupabaseConfigured, supabase } from './supabase';
@@ -16,7 +17,6 @@ export interface StagedUploadItem {
   file: File;
   status: StagedUploadStatus;
   reason?: string;
-  progressPct?: number;
   title: string;
   artist: string;
   album: string;
@@ -25,7 +25,19 @@ export interface StagedUploadItem {
   durationSeconds: number;
   fileHash: string;
   coverBlob: Blob | null;
-  coverPreviewUrl: string | null;
+  coverPreviewUrl?: string | null;
+  importMetadata?: Song['import_metadata'];
+}
+
+export class ImportUploadError extends Error {
+  code?: string;
+  status?: number;
+
+  constructor(message: string, code?: string, status?: number) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
 }
 
 export interface StorageServiceUploadResult {
@@ -62,38 +74,57 @@ function resolveAudioContentType(file: File): string {
   }
 }
 
+const R2_UPLOAD_TIMEOUT_MS = 14 * 60 * 1000;
+
+export type UploadStage = 'Preparing' | 'Uploading artwork' | 'Uploading audio' | 'Saving metadata';
+export type UploadProgress = { stage: UploadStage; uploadedBytes: number; totalBytes: number; sentBytes: number };
+
 function uploadFileWithXhrProgress(
   presignedUrl: string,
-  file: File,
+  file: Blob,
   contentType: string,
-  onProgress?: (pct: number) => void
+  label: 'audio' | 'artwork',
+  onBytes: (loaded: number, sent: number) => void,
+  signal?: AbortSignal
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('PUT', presignedUrl, true);
-    xhr.setRequestHeader('Content-Type', contentType);
-
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && onProgress) {
-        const pct = Math.min(100, Math.max(0, Math.round((event.loaded / event.total) * 100)));
-        onProgress(pct);
+    let reported = 0;
+    const cancel = () => xhr.abort();
+    const abortError = () => new DOMException('Upload cancelled', 'AbortError');
+    if (signal?.aborted) { reject(abortError()); return; }
+    xhr.onloadend = () => signal?.removeEventListener('abort', cancel);
+    xhr.onabort = () => reject(abortError());
+    xhr.ontimeout = () => reject(new Error('Network timeout while uploading ' + label));
+    xhr.onerror = () => reject(new Error('Network error while uploading ' + label));
+    xhr.upload.onprogress = ({ loaded }) => {
+      const next = Math.min(file.size, loaded);
+      if (next > reported) {
+        onBytes(next, next - reported);
+        reported = next;
       }
     };
-
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        onProgress?.(100);
+        onBytes(file.size, file.size - reported);
+        resolve();
+      } else if (xhr.status === 412) {
+        // This resumable reservation already has the object.
+        onBytes(file.size, 0);
         resolve();
       } else {
-        reject(new Error(`R2 audio upload failed with HTTP ${xhr.status}`));
+        reject(new Error('R2 ' + label + ' upload failed with HTTP ' + xhr.status));
       }
     };
-
-    xhr.onerror = () => {
-      reject(new Error('Network error while uploading audio to Cloudflare R2'));
-    };
-
-    xhr.send(file);
+    xhr.open('PUT', presignedUrl, true);
+    xhr.timeout = R2_UPLOAD_TIMEOUT_MS;
+    xhr.setRequestHeader('Content-Type', contentType);
+    xhr.setRequestHeader('If-None-Match', '*');
+    signal?.addEventListener('abort', cancel, { once: true });
+    try { xhr.send(file); } catch (error) {
+      signal?.removeEventListener('abort', cancel);
+      reject(error);
+    }
   });
 }
 
@@ -102,65 +133,81 @@ async function cleanupOrphanedR2Keys(keys: string[]): Promise<void> {
   if (!isSupabaseConfigured || filtered.length === 0) return;
 
   try {
-    await supabase.functions.invoke('delete-r2-objects', {
+    const { error } = await supabase.functions.invoke('delete-r2-objects', {
       body: { keys: filtered },
     });
-  } catch (err) {
-    console.warn('[SADify] Failed to clean up orphaned R2 objects:', err);
+    if (error) console.warn('[SADify] Immediate R2 cleanup failed; the reservation remains available for cleanup.');
+  } catch {
+    console.warn('[SADify] Immediate R2 cleanup failed; the reservation remains available for cleanup.');
   }
 }
 
 /**
  * Uploads compressed cover + audio binary directly to Cloudflare R2 via presigned PUT URLs,
- * tracks upload progress (0-100%), inserts the verified record into `public.songs`,
+ * reports transferred media bytes and save stages, inserts the verified record into `public.songs`,
  * and cleans up orphaned R2 objects if the database insert fails.
  */
 export async function uploadTrackToR2(
   stagedItem: StagedUploadItem,
   uploaderUserId: string,
-  onProgress?: (pct: number) => void
+  onProgress?: (progress: UploadProgress) => void,
+  signal?: AbortSignal,
+  onReserved?: (audioKey: string) => void
 ): Promise<StorageServiceUploadResult> {
   const audioContentType = resolveAudioContentType(stagedItem.file);
-  const compressedCover = stagedItem.coverBlob
-    ? await compressCoverImage(stagedItem.coverBlob)
-    : null;
+  signal?.throwIfAborted();
+  const classification = classifySong(stagedItem, { language: stagedItem.language, mood: stagedItem.importMetadata?.mood });
+  const importMetadata = {
+    ...(stagedItem.importMetadata ?? { artists: stagedItem.artist ? [stagedItem.artist] : [], albumArtist: '', format: '' }),
+    mood: classification.mood,
+  };
+  const compressedCover = stagedItem.coverBlob && stagedItem.coverBlob.type !== 'image/jpeg'
+    ? await compressCoverImage(stagedItem.coverBlob) : stagedItem.coverBlob;
+
+  const totalBytes = stagedItem.file.size + (compressedCover?.size ?? 0);
+  const report = (stage: UploadStage, uploadedBytes: number, sentBytes = 0) =>
+    onProgress?.({ stage, uploadedBytes, totalBytes, sentBytes });
+  report('Preparing', 0);
 
   if (!isSupabaseConfigured) {
-    onProgress?.(50);
     const ext = stagedItem.file.name.split('.').pop()?.toLowerCase() || 'mp3';
     const previewSong: Song = {
       id: `song-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       title: stagedItem.title.trim() || stagedItem.file.name,
-      artist: stagedItem.artist.trim() || 'Unknown Artist',
-      album: stagedItem.album.trim() || 'Single',
-      language: stagedItem.language.trim() || 'Hindi',
-      genre: stagedItem.genre.trim() || 'General',
+      artist: stagedItem.artist.trim(),
+      album: stagedItem.album.trim(),
+      language: classification.language,
+      genre: stagedItem.genre.trim(),
+      import_metadata: importMetadata,
       duration_seconds: stagedItem.durationSeconds,
       audio_r2_key: `audio/${stagedItem.fileHash.slice(0, 16)}.${ext}`,
       cover_r2_key: compressedCover ? `covers/${stagedItem.fileHash.slice(0, 16)}.jpg` : null,
       file_size_bytes: stagedItem.file.size,
+      cover_size_bytes: compressedCover?.size ?? 0,
       file_hash: stagedItem.fileHash,
       created_at: new Date().toISOString(),
       stream_url: URL.createObjectURL(stagedItem.file),
       cover_url: stagedItem.coverPreviewUrl ?? undefined,
     };
-    onProgress?.(100);
     return { song: previewSong };
   }
 
   // 1. Request presigned PUT URLs from get-upload-url Edge Function
   const { data: urlData, error: urlError } = await supabase.functions.invoke('get-upload-url', {
     body: {
+      attemptId: stagedItem.id,
       fileName: stagedItem.file.name,
       contentType: audioContentType,
       fileSizeBytes: stagedItem.file.size,
+      coverSizeBytes: compressedCover?.size ?? 0,
       fileHash: stagedItem.fileHash,
       hasCover: Boolean(compressedCover),
     },
   });
 
   if (urlError) {
-    throw new Error(urlError.message || 'Failed to obtain presigned upload URL.');
+    const detail = await urlError.context?.json?.().catch(() => null);
+    throw new ImportUploadError(detail?.error ?? 'Unable to obtain upload URL', detail?.code, urlError.context?.status);
   }
 
   const parsedUrls = urlData as GetUploadUrlResponse | null;
@@ -168,60 +215,73 @@ export async function uploadTrackToR2(
     throw new Error(parsedUrls?.error || 'Invalid presigned upload URL response.');
   }
 
-  const uploadedKeys: string[] = [];
+  onReserved?.(parsedUrls.audioKey);
+  const uploadedKeys = [parsedUrls.audioKey, parsedUrls.coverKey].filter((key): key is string => Boolean(key));
+  let savingMetadata = false;
 
   try {
-    // 2. Upload compressed cover Blob directly to R2 if present
-    if (compressedCover && parsedUrls.coverUploadUrl && parsedUrls.coverKey) {
-      const coverRes = await fetch(parsedUrls.coverUploadUrl, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'image/jpeg',
-        },
-        body: compressedCover,
-      });
-      if (!coverRes.ok) {
-        throw new Error(`R2 cover upload failed with HTTP ${coverRes.status}`);
-      }
-      uploadedKeys.push(parsedUrls.coverKey);
+    signal?.throwIfAborted();
+    const coverBytes = compressedCover?.size ?? 0;
+    if (compressedCover) {
+      if (!parsedUrls.coverUploadUrl || !parsedUrls.coverKey) throw new Error('Could not reserve artwork upload.');
+      report('Uploading artwork', 0);
+      await uploadFileWithXhrProgress(parsedUrls.coverUploadUrl, compressedCover, 'image/jpeg', 'artwork',
+        (loaded, sent) => report('Uploading artwork', loaded, sent), signal);
     }
 
-    // 3. Upload audio File via XMLHttpRequest PUT for live 0-100% progress
-    onProgress?.(0);
-    await uploadFileWithXhrProgress(
-      parsedUrls.audioUploadUrl,
-      stagedItem.file,
-      audioContentType,
-      onProgress
-    );
-    uploadedKeys.push(parsedUrls.audioKey);
+    report('Uploading audio', coverBytes);
+    await uploadFileWithXhrProgress(parsedUrls.audioUploadUrl, stagedItem.file, audioContentType, 'audio',
+      (loaded, sent) => report('Uploading audio', coverBytes + loaded, sent), signal);
+    signal?.throwIfAborted();
+    report('Saving metadata', totalBytes);
 
-    // 4. Insert verified metadata row into public.songs
+    // 4. Insert verified metadata row into public.songs (accounting for cover_size_bytes)
+    const baseRowPayload = {
+      title: stagedItem.title.trim() || stagedItem.file.name,
+      artist: stagedItem.artist.trim(),
+      album: stagedItem.album.trim(),
+      language: classification.language,
+      genre: stagedItem.genre.trim(),
+      duration_seconds: stagedItem.durationSeconds,
+      audio_r2_key: parsedUrls.audioKey,
+      cover_r2_key: parsedUrls.coverKey,
+      file_size_bytes: stagedItem.file.size,
+      file_hash: stagedItem.fileHash,
+      uploaded_by: uploaderUserId,
+    };
+
+    savingMetadata = true;
     const { data: insertedRow, error: insertError } = await supabase
       .from('songs')
       .insert({
-        title: stagedItem.title.trim() || stagedItem.file.name,
-        artist: stagedItem.artist.trim() || 'Unknown Artist',
-        album: stagedItem.album.trim() || 'Single',
-        language: stagedItem.language.trim() || 'Hindi',
-        genre: stagedItem.genre.trim() || 'General',
-        duration_seconds: stagedItem.durationSeconds,
-        audio_r2_key: parsedUrls.audioKey,
-        cover_r2_key: parsedUrls.coverKey,
-        file_size_bytes: stagedItem.file.size,
-        file_hash: stagedItem.fileHash,
-        uploaded_by: uploaderUserId,
+        ...baseRowPayload,
+        cover_size_bytes: compressedCover?.size ?? 0,
+        import_metadata: {
+          ...importMetadata,
+          artists: stagedItem.artist === importMetadata.artists.join(', ')
+            ? importMetadata.artists : stagedItem.artist.split(',').map((name) => name.trim()).filter(Boolean),
+        },
       })
       .select('*')
       .single();
 
     if (insertError || !insertedRow) {
-      throw new Error(insertError?.message || 'Failed to save song metadata in Supabase.');
+      throw new ImportUploadError(insertError?.message || 'Failed to save song metadata', insertError?.code === '23505' ? 'DUPLICATE' : undefined, ['40P01', '40001'].includes(insertError?.code ?? '') || !insertError?.code ? 503 : 400);
     }
 
     return { song: insertedRow as Song };
   } catch (err) {
     // 5. Roll back any R2 objects uploaded before the failure
+    // A lost insert response can still mean the row committed. Resolve that before deleting.
+    if (savingMetadata) {
+      try {
+        const { data, error } = await supabase.from('songs').select('*').eq('audio_r2_key', parsedUrls.audioKey).maybeSingle();
+        if (data) return { song: data as Song };
+        if (error) throw new ImportUploadError('Save status unknown; retry or reselect to reconcile', undefined, 503);
+      } catch {
+        throw new ImportUploadError('Save status unknown; retry or reselect to reconcile', undefined, 503);
+      }
+    }
     await cleanupOrphanedR2Keys(uploadedKeys);
     throw err;
   }
@@ -229,26 +289,11 @@ export async function uploadTrackToR2(
 
 export const uploadTrackToStorage = uploadTrackToR2;
 
-/**
- * Purges deleted audio and cover objects from Cloudflare R2 via `delete-r2-objects`.
- */
-export async function deleteTrackFromStorage(keys: {
-  audioR2Key: string;
-  coverR2Key: string | null;
-}): Promise<void> {
-  const objectKeys = [keys.audioR2Key, keys.coverR2Key].filter(
-    (k): k is string => Boolean(k && k.trim())
-  );
-
-  if (!isSupabaseConfigured || objectKeys.length === 0) {
-    return;
-  }
-
-  const { error } = await supabase.functions.invoke('delete-r2-objects', {
-    body: { keys: objectKeys },
+/** Requests claim-based cleanup. Protected keys skipped by the function are retained. */
+export async function deleteCatalogueMedia(objectKeys: string[]): Promise<void> {
+  if (!isSupabaseConfigured || !objectKeys.length) return;
+  const { data, error } = await supabase.functions.invoke('delete-r2-objects', {
+    body: { action: 'delete_keys', keys: objectKeys },
   });
-
-  if (error) {
-    throw new Error(error.message || 'Failed to delete objects from Cloudflare R2');
-  }
+  if (error || !Array.isArray(data?.deleted)) throw new Error('Media cleanup could not be confirmed.');
 }

@@ -1,3 +1,6 @@
+import { canDeleteCatalogue, type CatalogueDeletionFailure, type CatalogueDeletionItem } from '../lib/catalogueDeletion';
+import { AutoOrganizeLibrary } from '../components/admin/AutoOrganizeLibrary';
+import { getSongLanguage, getSongMood, SONG_MOODS, UPLOAD_LANGUAGES, type SongMood } from '../lib/songClassification';
 import {
   Activity,
   Check,
@@ -17,7 +20,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useRef, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { StorageMeter } from '../components/admin/StorageMeter';
 import { SystemDiagnosticsModal } from '../components/admin/SystemDiagnosticsModal';
 import { UserAnalyticsSection } from '../components/admin/UserAnalyticsSection';
@@ -28,12 +31,9 @@ import { useLibrary } from '../context/LibraryContext';
 import { useNavigation } from '../context/NavigationContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { ADMIN_BOOTSTRAP_EMAIL, MAX_AUTHORIZED_USERS } from '../data/mockData';
-import { fetchAdminCataloguePage } from '../lib/database';
 import { formatBytesToMB } from '../lib/format';
-import { isSupabaseConfigured } from '../lib/supabase';
 import {
   SONG_GENRES,
-  SONG_LANGUAGES,
   type PasswordResetRequest,
   type Song,
   type SongRequest,
@@ -41,6 +41,7 @@ import {
 } from '../types';
 
 const PAGE_SIZE = 15;
+const catalogueControl = 'min-h-10 rounded-xl border border-white/10 bg-bg-primary px-3 text-xs font-semibold text-text-primary disabled:opacity-40';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -112,7 +113,7 @@ export function AdminDashboard() {
     approvePasswordResetRequest,
     declinePasswordResetRequest,
     updateSong,
-    deleteSong,
+    deleteCatalogueSongs,
     resolveSongRequest,
   } = useLibrary();
   const { navigate, replace } = useNavigation();
@@ -121,9 +122,6 @@ export function AdminDashboard() {
   const [songQuery, setSongQuery] = useState('');
   const [genreFilter, setGenreFilter] = useState<string>('');
   const [page, setPage] = useState(0);
-  const [remotePageSongs, setRemotePageSongs] = useState<Song[] | null>(null);
-  const [remoteTotalCount, setRemoteTotalCount] = useState(0);
-  const [catalogueLoading, setCatalogueLoading] = useState(false);
 
   const [userActionBusyId, setUserActionBusyId] = useState<string | null>(null);
   const [userError, setUserError] = useState<string | null>(null);
@@ -149,12 +147,31 @@ export function AdminDashboard() {
   const [editTitle, setEditTitle] = useState('');
   const [editArtist, setEditArtist] = useState('');
   const [editAlbum, setEditAlbum] = useState('');
-  const [editLanguage, setEditLanguage] = useState('Hindi');
+  const [editLanguage, setEditLanguage] = useState<string>('Unknown');
+  const [editMood, setEditMood] = useState<SongMood>('General');
+  const [editMoodChanged, setEditMoodChanged] = useState(false);
   const [editGenre, setEditGenre] = useState('General');
   const [savingEdit, setSavingEdit] = useState(false);
 
-  const [deletingSong, setDeletingSong] = useState<Song | null>(null);
+  const [selectedSongs, setSelectedSongs] = useState(new Set<string>());
+  const [deleteConfirmation, setDeleteConfirmation] = useState<CatalogueDeletionItem[]>([]);
+  const [deleteProgress, setDeleteProgress] = useState({ total: 0, succeeded: 0, failed: 0 });
+  const [deleteFailures, setDeleteFailures] = useState<CatalogueDeletionFailure[]>([]);
   const [deletingBusy, setDeletingBusy] = useState(false);
+  const deletionRunning = useRef(false);
+  const deleteDialog = useRef<HTMLDialogElement>(null);
+  const canDelete = Boolean(isAdmin && canDeleteCatalogue(currentUser));
+  useEffect(() => {
+    const dialog = deleteDialog.current;
+    if (deleteConfirmation.length && !dialog?.open) dialog?.showModal();
+    if (!deleteConfirmation.length && dialog?.open) dialog.close();
+  }, [canDelete, deleteConfirmation.length]);
+  useEffect(() => {
+    setSelectedSongs(new Set());
+    setDeleteConfirmation([]);
+    setDeleteFailures([]);
+    setDeleteProgress({ total: 0, succeeded: 0, failed: 0 });
+  }, [currentUser?.id]);
   const [deletingUser, setDeletingUser] = useState<UserProfile | null>(null);
   const [deletingUserBusy, setDeletingUserBusy] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -194,40 +211,6 @@ export function AdminDashboard() {
     [songs]
   );
 
-  useEffect(() => {
-    if (!isAdmin || !isSupabaseConfigured) return;
-
-    let cancelled = false;
-    setCatalogueLoading(true);
-    const timer = window.setTimeout(() => {
-      void fetchAdminCataloguePage({
-        query: songQuery,
-        genre: genreFilter || null,
-        page,
-        pageSize: PAGE_SIZE,
-      })
-        .then((res) => {
-          if (!cancelled) {
-            setRemotePageSongs(res.songs);
-            setRemoteTotalCount(res.totalCount);
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setRemotePageSongs(null);
-          }
-        })
-        .finally(() => {
-          if (!cancelled) setCatalogueLoading(false);
-        });
-    }, 150);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [isAdmin, songQuery, genreFilter, page, songs.length]);
-
   const localFilteredSongs = useMemo(() => {
     const q = songQuery.trim().toLowerCase();
     return songs.filter((s) => {
@@ -236,25 +219,18 @@ export function AdminDashboard() {
       return (
         s.title.toLowerCase().includes(q) ||
         s.artist.toLowerCase().includes(q) ||
-        s.album.toLowerCase().includes(q)
+        s.album?.toLowerCase().includes(q) ||
+        getSongLanguage(s).toLowerCase().includes(q)
       );
     });
   }, [songs, songQuery, genreFilter]);
 
-  const totalMatching =
-    isSupabaseConfigured && remotePageSongs !== null
-      ? remoteTotalCount
-      : localFilteredSongs.length;
-
+  const totalMatching = localFilteredSongs.length;
   const totalPages = Math.max(1, Math.ceil(totalMatching / PAGE_SIZE));
-
-  const displayedSongs = useMemo(() => {
-    if (isSupabaseConfigured && remotePageSongs !== null) {
-      return remotePageSongs;
-    }
-    const start = page * PAGE_SIZE;
-    return localFilteredSongs.slice(start, start + PAGE_SIZE);
-  }, [remotePageSongs, localFilteredSongs, page]);
+  const currentPage = Math.min(page, totalPages - 1);
+  const displayedSongs = localFilteredSongs.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
+  const selectedTargets = useMemo(() => songs.filter((song) => selectedSongs.has(song.id)), [songs, selectedSongs]);
+  const selectedOutsideFilter = selectedTargets.length - localFilteredSongs.filter((song) => selectedSongs.has(song.id)).length;
 
   if (!isAdmin) {
     return (
@@ -453,7 +429,9 @@ export function AdminDashboard() {
     setEditTitle(song.title);
     setEditArtist(song.artist);
     setEditAlbum(song.album);
-    setEditLanguage(song.language || 'Hindi');
+    setEditLanguage(getSongLanguage(song));
+    setEditMood(getSongMood(song));
+    setEditMoodChanged(false);
     setEditGenre(song.genre);
   };
 
@@ -462,50 +440,52 @@ export function AdminDashboard() {
     if (!editingSong) return;
     setSavingEdit(true);
     try {
+      const previous = editingSong.import_metadata;
+      const importMetadata = {
+        ...(previous ?? { artists: editingSong.artist ? [editingSong.artist] : [], albumArtist: '', format: '' }),
+        mood: editMoodChanged ? editMood : previous?.mood,
+        classification: { ...previous?.classification, languageManual: editLanguage !== 'Unknown' || previous?.classification?.languageManual, moodManual: editMoodChanged || previous?.classification?.moodManual },
+      };
       await updateSong(editingSong.id, {
         title: editTitle.trim() || editingSong.title,
         artist: editArtist.trim() || editingSong.artist,
         album: editAlbum.trim() || editingSong.album,
-        language: editLanguage.trim() || editingSong.language || 'Hindi',
+        language: editLanguage,
+        import_metadata: importMetadata,
         genre: editGenre.trim() || editingSong.genre,
       });
-      if (isSupabaseConfigured) {
-        setRemotePageSongs((prev) =>
-          prev
-            ? prev.map((s) =>
-                s.id === editingSong.id
-                  ? {
-                      ...s,
-                      title: editTitle.trim() || s.title,
-                      artist: editArtist.trim() || s.artist,
-                      album: editAlbum.trim() || s.album,
-                      language: editLanguage.trim() || s.language || 'Hindi',
-                      genre: editGenre.trim() || s.genre,
-                    }
-                  : s
-              )
-            : null
-        );
-      }
       setEditingSong(null);
     } finally {
       setSavingEdit(false);
     }
   };
 
-  const handleConfirmDelete = async () => {
-    if (!deletingSong) return;
+  const selectSongs = (targets: Song[]) => {
+    setSelectedSongs((ids) => new Set([...ids, ...targets.map((song) => song.id)]));
+  };
+
+  const confirmDeleteSongs = (targets: Song[]) => {
+    if (canDelete && !isOffline && !deletionRunning.current && !deleteFailures.length) {
+      setDeleteConfirmation(targets.map((song) => ({ song, phase: 'catalogue' })));
+    }
+  };
+
+  const runDelete = async (items: CatalogueDeletionItem[], retry = false) => {
+    if (!items.length || !canDelete || isOffline || deletionRunning.current) return;
+    deletionRunning.current = true;
     setDeletingBusy(true);
+    setDeleteConfirmation([]);
+    setDeleteFailures([]);
+    const previousSuccesses = retry ? deleteProgress.succeeded : 0;
+    const total = previousSuccesses + items.length;
+    setDeleteProgress({ total, succeeded: previousSuccesses, failed: 0 });
+    const attempted = new Set(items.map(({ song }) => song.id));
+    setSelectedSongs((ids) => new Set([...ids].filter((id) => !attempted.has(id))));
     try {
-      const targetId = deletingSong.id;
-      await deleteSong(targetId, {
-        audio_r2_key: deletingSong.audio_r2_key,
-        cover_r2_key: deletingSong.cover_r2_key,
-      });
-      setRemotePageSongs((prev) => (prev ? prev.filter((s) => s.id !== targetId) : null));
-      setRemoteTotalCount((c) => Math.max(0, c - 1));
-      setDeletingSong(null);
+      const result = await deleteCatalogueSongs(items, ({ succeeded, failed }) => setDeleteProgress({ total, succeeded: previousSuccesses + succeeded, failed }));
+      setDeleteFailures(result.failed);
     } finally {
+      deletionRunning.current = false;
       setDeletingBusy(false);
     }
   };
@@ -570,6 +550,7 @@ export function AdminDashboard() {
 
       {/* Live Storage Meter */}
       <StorageMeter stats={storageStats} />
+      <AutoOrganizeLibrary />
 
       {/* Live User Activity & Listening Analytics */}
       <ErrorBoundary compact title="Live User Analytics Unavailable" onReset={() => void refreshLibrary()}>
@@ -1059,7 +1040,7 @@ export function AdminDashboard() {
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-text-primary">Manage Catalogue</h2>
           <span className="text-xs text-text-muted">
-            {catalogueLoading ? 'Loading...' : `${totalMatching} matching`}
+            {libraryLoading ? 'Loading...' : `${totalMatching} matching`}
           </span>
         </div>
 
@@ -1073,7 +1054,7 @@ export function AdminDashboard() {
                 setSongQuery(e.target.value);
                 setPage(0);
               }}
-              placeholder="Search title, artist, album..."
+              placeholder="Search title, artist, album, language..."
               className="w-full bg-transparent text-xs text-text-primary placeholder:text-text-muted/60 focus:outline-none"
             />
           </div>
@@ -1096,6 +1077,27 @@ export function AdminDashboard() {
           </select>
         </div>
 
+        {canDelete && <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-emerald-200" aria-live="polite">{selectedTargets.length} selected{selectedOutsideFilter > 0 && ' · ' + selectedOutsideFilter + ' outside current filters'}</span>
+            <button type="button" className={catalogueControl} title="Select songs on this page" disabled={deletingBusy || !displayedSongs.length} onClick={() => selectSongs(displayedSongs)}>Select All</button>
+            <button type="button" className={catalogueControl} disabled={deletingBusy || !selectedSongs.size} onClick={() => setSelectedSongs(new Set())}>Deselect All</button>
+            <button type="button" className={catalogueControl} disabled={deletingBusy || libraryLoading || !localFilteredSongs.length} onClick={() => setSelectedSongs(new Set(localFilteredSongs.map((song) => song.id)))}>Select All Filtered Songs</button>
+            <button type="button" className={catalogueControl + ' border-rose-400/30 text-rose-200'} disabled={deletingBusy || isOffline || !selectedTargets.length || deleteFailures.length > 0} onClick={() => confirmDeleteSongs(selectedTargets)}>Delete Selected</button>
+          </div>
+          {deleteProgress.total > 0 && <div className="space-y-1 rounded-xl border border-white/10 p-2 text-xs" aria-busy={deletingBusy}>
+            <p role="status">{deleteProgress.succeeded + deleteProgress.failed} of {deleteProgress.total} processed · {deleteProgress.succeeded} successful · {deleteProgress.failed} failed</p>
+            <progress aria-label="Catalogue deletion progress" className="w-full accent-emerald-400" max={deleteProgress.total} value={deleteProgress.succeeded + deleteProgress.failed} />
+            {deleteFailures.length > 0 && <div className="space-y-2">
+              <details><summary className="cursor-pointer">Show failed deletions</summary>
+                <ul className="mt-2 max-h-40 overflow-y-auto">{deleteFailures.map(({ song, reason }) => <li key={song.id}>{song.title} · {reason}</li>)}</ul>
+              </details>
+              <button type="button" className={catalogueControl} disabled={isOffline || deletingBusy} onClick={() => void runDelete(deleteFailures, true)}>Retry Failed</button>
+              <button type="button" className={catalogueControl + ' ml-2'} disabled={deletingBusy} onClick={() => { setDeleteFailures([]); setDeleteProgress({ total: 0, succeeded: 0, failed: 0 }); }}>Dismiss Results</button>
+            </div>}
+          </div>}
+        </div>}
+
         <div className="space-y-2">
           {displayedSongs.length === 0 ? (
             <p className="py-6 text-center text-xs text-text-muted">
@@ -1107,11 +1109,21 @@ export function AdminDashboard() {
                 key={song.id}
                 className="flex items-center gap-2.5 rounded-2xl border border-white/5 bg-bg-primary p-2.5"
               >
+                {canDelete && <label className="flex min-h-11 min-w-8 shrink-0 cursor-pointer items-center justify-center">
+                  <input type="checkbox" className="h-4 w-4 accent-emerald-400" aria-label={'Select ' + song.title} disabled={deletingBusy} checked={selectedSongs.has(song.id)} onChange={(event) => {
+                    const checked = event.target.checked;
+                    setSelectedSongs((ids) => {
+                      const next = new Set(ids);
+                      if (checked) next.add(song.id); else next.delete(song.id);
+                      return next;
+                    });
+                  }} />
+                </label>}
                 <ArtworkTile song={song} size="sm" />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-xs font-semibold text-text-primary">{song.title}</p>
                   <p className="truncate text-[11px] text-text-muted">
-                    {song.artist} • {song.language || 'Hindi'} • {song.genre} •{' '}
+                    {song.artist} • {getSongLanguage(song)} • {getSongMood(song)} •{' '}
                     {formatBytesToMB(song.file_size_bytes)}
                   </p>
                 </div>
@@ -1125,14 +1137,15 @@ export function AdminDashboard() {
                   <Pencil className="h-4 w-4" />
                 </button>
 
-                <button
+                {canDelete && <button
                   type="button"
-                  onClick={() => setDeletingSong(song)}
+                  disabled={deletingBusy || isOffline || deleteFailures.length > 0}
+                  onClick={() => confirmDeleteSongs([song])}
                   aria-label={`Delete ${song.title}`}
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-text-muted transition-colors hover:bg-rose-500/15 hover:text-rose-400"
                 >
                   <Trash2 className="h-4 w-4" />
-                </button>
+                </button>}
               </div>
             ))
           )}
@@ -1142,8 +1155,8 @@ export function AdminDashboard() {
           <div className="flex items-center justify-between pt-1">
             <button
               type="button"
-              disabled={page === 0}
-              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              disabled={currentPage === 0}
+              onClick={() => setPage(currentPage - 1)}
               className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-white/10 bg-bg-primary px-3 text-xs font-medium text-text-primary disabled:opacity-40"
             >
               <ChevronLeft className="h-4 w-4" />
@@ -1151,13 +1164,13 @@ export function AdminDashboard() {
             </button>
 
             <span className="text-xs tabular-nums text-text-muted">
-              Page {page + 1} of {totalPages}
+              Page {currentPage + 1} of {totalPages}
             </span>
 
             <button
               type="button"
-              disabled={page + 1 >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+              disabled={currentPage + 1 >= totalPages}
+              onClick={() => setPage(currentPage + 1)}
               className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-white/10 bg-bg-primary px-3 text-xs font-medium text-text-primary disabled:opacity-40"
             >
               Next
@@ -1399,7 +1412,7 @@ export function AdminDashboard() {
                     onChange={(e) => setEditLanguage(e.target.value)}
                     className="min-h-[44px] w-full rounded-xl border border-white/10 bg-bg-primary px-3 text-sm text-text-primary focus:outline-none"
                   >
-                    {SONG_LANGUAGES.map((lang) => (
+                    {UPLOAD_LANGUAGES.map((lang) => (
                       <option key={lang} value={lang}>
                         {lang}
                       </option>
@@ -1425,6 +1438,11 @@ export function AdminDashboard() {
                 </div>
               </div>
 
+              <label className="grid gap-1 text-sm">Mood
+                <select value={editMood} onChange={(event) => { setEditMood(event.target.value as SongMood); setEditMoodChanged(true); }} className="rounded-xl bg-bg-primary p-2">
+                  {SONG_MOODS.map((mood) => <option key={mood}>{mood}</option>)}
+                </select>
+              </label>
               <button
                 type="submit"
                 disabled={savingEdit}
@@ -1437,42 +1455,20 @@ export function AdminDashboard() {
         </div>
       )}
 
-      {/* Delete Confirmation Dialog */}
-      {deletingSong && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Confirm song deletion"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-        >
-          <div className="w-full max-w-sm rounded-3xl border border-white/10 bg-bg-elevated p-5 shadow-2xl">
-            <h3 className="text-base font-bold text-text-primary">Delete Song?</h3>
-            <p className="mt-1.5 text-xs text-text-muted">
-              Remove <span className="font-semibold text-text-primary">{deletingSong.title}</span>{' '}
-              ({formatBytesToMB(deletingSong.file_size_bytes)}) from the vault? This deletes the
-              catalogue record and recalculates storage usage.
-            </p>
-            <div className="mt-5 grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                disabled={deletingBusy}
-                onClick={() => setDeletingSong(null)}
-                className="min-h-[44px] rounded-2xl border border-white/10 bg-bg-primary text-xs font-semibold text-text-primary"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={deletingBusy}
-                onClick={() => void handleConfirmDelete()}
-                className="min-h-[44px] rounded-2xl bg-rose-500 text-xs font-semibold text-white disabled:opacity-50"
-              >
-                {deletingBusy ? 'Deleting...' : 'Delete Song'}
-              </button>
-            </div>
-          </div>
+      {canDelete && <dialog ref={deleteDialog} aria-labelledby="catalogue-delete-title" onCancel={() => setDeleteConfirmation([])}
+        className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-3xl border border-white/10 bg-bg-elevated p-5 text-text-primary shadow-2xl backdrop:bg-black/70">
+        <h3 id="catalogue-delete-title" className="text-base font-bold">{deleteConfirmation.length === 1 ? 'Delete Song?' : 'Delete Selected Songs?'}</h3>
+        <p className="mt-2 text-sm text-text-muted">{deleteConfirmation.length === 1
+          ? 'Are you sure you want to permanently delete ' + deleteConfirmation[0].song.title + '?'
+          : 'Are you sure you want to permanently delete these ' + deleteConfirmation.length + ' songs?'}</p>
+        <div className="mt-5 grid grid-cols-2 gap-2">
+          <button type="button" autoFocus className={catalogueControl} onClick={() => setDeleteConfirmation([])}>Cancel</button>
+          <button type="button" disabled={deletingBusy || isOffline || !deleteConfirmation.length} onClick={() => void runDelete(deleteConfirmation)}
+            className="min-h-11 rounded-xl bg-rose-600 px-3 text-xs font-semibold text-white disabled:opacity-40">
+            {deleteConfirmation.length === 1 ? 'Delete Song' : 'Delete Songs'}
+          </button>
         </div>
-      )}
+      </dialog>}
 
       {/* Permanent Delete User Confirmation Dialog */}
       {deletingUser && (

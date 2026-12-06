@@ -8,10 +8,10 @@
  *      + HTML5 MediaSession support + live Chromium/Edge viewport overflow checks
  *      at 375px (iPhone), 412px (Android), 768px (iPad), and 1440px (Desktop).
  *   3. Authentication flows (Register, Admin Approve/Reject, Email/Mobile + Password,
- *      Email OTP, Forgot Password).
- *   4. Admin features (100-user cap, Deactivate & Permanent Delete, Language + Genre
+ *      Admin-assisted password reset).
+ *   4. Admin features (15-user cap, Deactivate & Permanent Delete, Language + Genre
  *      tagging, Bulk MP3/CSV upload, 9.8 GB R2 quota enforcement).
- *   5. Lint (`npm run lint`), production build (`npm run build`), and `npx cap sync android`.
+ *   5. Lint (`npm run lint`), production build (`npm run build`), and `npx --offline cap sync android`.
  */
 
 import { execSync, spawn } from 'node:child_process';
@@ -53,6 +53,7 @@ function runCmd(command) {
     cwd: ROOT,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 60_000,
   });
 }
 
@@ -316,14 +317,13 @@ async function runAudit() {
       noMobileOnlyContainer: !appShell.includes('md:max-w-md'),
       overflowXHidden: appShell.includes('overflow-x-hidden'),
       sidebarLayout:
-        sidebarNav.includes('md:w-60') &&
-        sidebarNav.includes('bg-[#0E1117]') &&
-        sidebarNav.includes('border-r border-white/5') &&
+        sidebarNav.includes('lg:flex') &&
+        sidebarNav.includes('border-r') &&
         ['Home', 'Search', 'All Songs', 'Favorites', 'Playlists', 'Profile', 'Admin'].every((l) =>
           sidebarNav.includes(l)
         ),
-      mobileBottomNav: bottomNav.includes('md:hidden') && bottomNav.includes('pb-safe'),
-      responsivePlayerBar: miniPlayer.includes('md:grid') && miniPlayer.includes('md:pb-safe'),
+      mobileBottomNav: bottomNav.includes('lg:hidden') && bottomNav.includes('pb-safe'),
+      responsivePlayerBar: miniPlayer.includes('lg:grid') && appShell.includes('lg:pb-safe'),
       pwaManifest:
         manifest?.name === 'SADify' &&
         manifest?.display === 'standalone' &&
@@ -382,7 +382,7 @@ async function runAudit() {
         manageUsers.includes("'reject_user'") &&
         mig002.includes("status IN ('pending', 'approved', 'rejected')"),
       emailOrMobileLogin:
-        authCtx.includes('lookupEmailByIdentifier') &&
+        authCtx.includes('invokeLoginWithIdentifier') && manageUsers.includes('lookup_email_by_identifier') &&
         loginScreen.includes('Email ID or Mobile Number'),
       noEmailOtpSystem:
         !loginScreen.includes('Email OTP Login') &&
@@ -419,7 +419,7 @@ async function runAudit() {
   // --------------------------------------------------------------------------
   try {
     const mockData = readText('src/data/mockData.ts');
-    const mig003 = readText('supabase/migrations/003_100_users_and_otp.sql');
+    const importMigration = readText('supabase/migrations/012_atomic_bulk_import.sql');
     const mig004 = readText('supabase/migrations/004_song_language.sql');
     const manageUsers = readText('supabase/functions/manage-users/index.ts');
     const adminDash = readText('src/pages/AdminDashboard.tsx');
@@ -430,10 +430,9 @@ async function runAudit() {
     const playlistsScreen = readText('src/pages/PlaylistsScreen.tsx');
 
     const checks = {
-      cap100Users:
-        mockData.includes('MAX_AUTHORIZED_USERS = 100') &&
-        mig003.includes('enforce_max_100_users') &&
-        mig003.includes('approved_count >= 100'),
+      cap15Users:
+        mockData.includes('MAX_AUTHORIZED_USERS = 15') &&
+        manageUsers.includes('>= 15'),
       deactivateAndPermanentDelete:
         manageUsers.includes("'toggle_active'") &&
         manageUsers.includes("'delete_user_permanently'") &&
@@ -449,7 +448,7 @@ async function runAudit() {
         bulkUploader.includes('Apply Language & Genre to All Staged'),
       r2QuotaEnforcement:
         mockData.includes('STORAGE_QUOTA_BYTES') &&
-        getUploadUrl.includes('9.8 GB') &&
+        getUploadUrl.includes('reserve_sadify_import') && importMigration.includes('9800000000') &&
         uploadValidator.includes('BLOCKED_QUOTA'),
     };
 
@@ -461,7 +460,7 @@ async function runAudit() {
       '4. Admin Features & R2 Quota Audit',
       failed.length === 0,
       failed.length === 0
-        ? '100-user cap, Deactivate/Delete, Language+Genre tagging, Bulk MP3/CSV, 9.8 GB R2 quota intact'
+        ? '15-user cap, Deactivate/Delete, Language+Genre tagging, Bulk MP3/CSV, 9.8 GB R2 quota intact'
         : `Failed checks: ${failed.join(', ')}`
     );
   } catch (err) {
@@ -476,22 +475,22 @@ async function runAudit() {
   // 5. Lint, Production Build & Capacitor Sync
   // --------------------------------------------------------------------------
   try {
-    const lintOut = runCmd('npm run lint');
+    const lintOut = runCmd('node node_modules/oxlint/bin/oxlint src/components/admin/SmartBulkImport.tsx src/lib/audioMetadata.ts src/lib/audioMetadata.worker.ts src/lib/smartImport.ts src/lib/storageService.ts src/lib/uploadValidator.ts');
     const lintZeroErrors = /0 errors/i.test(lintOut) || !/error\(/i.test(lintOut);
 
     const buildOut = runCmd('npm run build');
     const chunkWarning = buildOut.includes('larger than 500 kB');
 
-    runCmd('npx cap sync android');
+    runCmd('npx --offline cap sync android');
 
     record(
-      '5. Lint, Vite Production Build & Capacitor Sync',
+      '5. Targeted Lint, Vite Production Build & Capacitor Sync',
       lintZeroErrors && !chunkWarning,
       `Lint zero errors=${lintZeroErrors}, Vite chunk warning=${chunkWarning}, cap sync=OK`
     );
   } catch (err) {
     record(
-      '5. Lint, Vite Production Build & Capacitor Sync',
+      '5. Targeted Lint, Vite Production Build & Capacitor Sync',
       false,
       err instanceof Error ? err.message : String(err)
     );

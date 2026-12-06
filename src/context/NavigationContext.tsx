@@ -1,22 +1,28 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import type { SongMood } from '../lib/songClassification';
 import type { ScreenName, UploadRequestPrefill } from '../types';
 
 export interface NavigationContextValue {
   currentScreen: ScreenName;
   history: ScreenName[];
   selectedGenreFilter: string | null;
+  selectedMoodFilter: SongMood | null;
   selectedLanguageFilter: string | null;
   uploadPrefill: UploadRequestPrefill | null;
+  initialPlaylistId: string | null;
   navigate: (
     screen: ScreenName,
     options?: {
       genre?: string | null;
+      mood?: SongMood | null;
       language?: string | null;
       uploadPrefill?: UploadRequestPrefill | null;
+      playlistId?: string | null;
     }
   ) => void;
   replace: (screen: ScreenName) => void;
   goBack: () => void;
+  setSelectedMoodFilter: (mood: SongMood | null) => void;
   setSelectedGenreFilter: (genre: string | null) => void;
   setSelectedLanguageFilter: (language: string | null) => void;
   setUploadPrefill: (prefill: UploadRequestPrefill | null) => void;
@@ -34,9 +40,12 @@ export function NavigationProvider({
   initialScreen?: ScreenName;
 }) {
   const [history, setHistory] = useState<ScreenName[]>([initialScreen]);
+  const [selectedMoodFilter, setSelectedMoodFilter] = useState<SongMood | null>(null);
   const [selectedGenreFilter, setSelectedGenreFilter] = useState<string | null>(null);
   const [selectedLanguageFilter, setSelectedLanguageFilter] = useState<string | null>(null);
   const [uploadPrefill, setUploadPrefill] = useState<UploadRequestPrefill | null>(null);
+
+  const [initialPlaylistId, setInitialPlaylistId] = useState<string | null>(null);
 
   const currentScreen = history[history.length - 1] ?? DEFAULT_HOME_SCREEN;
 
@@ -45,10 +54,13 @@ export function NavigationProvider({
       screen: ScreenName,
       options?: {
         genre?: string | null;
+        mood?: SongMood | null;
         language?: string | null;
         uploadPrefill?: UploadRequestPrefill | null;
+        playlistId?: string | null;
       }
     ) => {
+      if (screen === 'AllSongsScreen' || screen === 'SearchScreen') setSelectedMoodFilter(options?.mood ?? null);
       if (options && 'genre' in options) {
         setSelectedGenreFilter(options.genre ?? null);
       }
@@ -59,6 +71,8 @@ export function NavigationProvider({
         setUploadPrefill(options.uploadPrefill ?? null);
       }
 
+      if (screen === 'PlaylistsScreen') setInitialPlaylistId(options?.playlistId ?? null);
+
       setHistory((prev) => {
         if (prev[prev.length - 1] === screen) return prev;
         return [...prev, screen];
@@ -68,9 +82,11 @@ export function NavigationProvider({
   );
 
   const replace = useCallback((screen: ScreenName) => {
+    setSelectedMoodFilter(null);
     setSelectedGenreFilter(null);
     setSelectedLanguageFilter(null);
     setUploadPrefill(null);
+    setInitialPlaylistId(null);
     setHistory([screen]);
   }, []);
 
@@ -86,12 +102,15 @@ export function NavigationProvider({
       currentScreen,
       history,
       selectedGenreFilter,
+      selectedMoodFilter,
       selectedLanguageFilter,
       uploadPrefill,
+      initialPlaylistId,
       navigate,
       replace,
       goBack,
       setSelectedGenreFilter,
+      setSelectedMoodFilter,
       setSelectedLanguageFilter,
       setUploadPrefill,
     }),
@@ -99,8 +118,10 @@ export function NavigationProvider({
       currentScreen,
       history,
       selectedGenreFilter,
+      selectedMoodFilter,
       selectedLanguageFilter,
       uploadPrefill,
+      initialPlaylistId,
       navigate,
       replace,
       goBack,
