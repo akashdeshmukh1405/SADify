@@ -1,3 +1,5 @@
+import { App } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import { UserRound } from 'lucide-react';
 import { useEffect, useRef, type ReactNode } from 'react';
 import { useAuth } from '../../context/AuthContext';
@@ -9,9 +11,16 @@ import { SadifyBrand, SidebarNav } from './SidebarNav';
 
 export function AppShell({ children, hideChrome = false }: { children: ReactNode; hideChrome?: boolean }) {
   const { user } = useAuth();
-  const { currentScreen, navigate } = useNavigation();
+  const { currentScreen, goBack, history, navigate } = useNavigation();
   const scrollArea = useRef<HTMLElement>(null);
   useEffect(() => { if (scrollArea.current) scrollArea.current.scrollTop = 0; }, [currentScreen]);
+  const canGoBack = history.length > 1;
+  useEffect(() => {
+    if (hideChrome || currentScreen !== 'SearchScreen' || !canGoBack || Capacitor.getPlatform() !== 'android') return;
+    const listener = App.addListener('backButton', goBack);
+    return () => { void listener.then((handle) => handle.remove()).catch(() => undefined); };
+  }, [canGoBack, currentScreen, goBack, hideChrome]);
+
   if (hideChrome) {
     return (
       <div className="sadify-shell flex h-[100dvh] w-full flex-col overflow-hidden pt-safe pb-safe text-text-primary">

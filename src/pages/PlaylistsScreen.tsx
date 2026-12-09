@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { ArtworkTile } from '../components/common/ArtworkTile';
+import { SharedPlaylists } from '../components/playlists/SharedPlaylists';
 import { LibraryTabs } from '../components/common/LibraryTabs';
 import { DownloadButton } from '../components/songs/DownloadButton';
 import { useAuth } from '../context/AuthContext';
@@ -129,6 +130,7 @@ export function PlaylistsScreen() {
   const { isDownloaded, downloadPlaylist } = useDownloads();
   const { playSong } = usePlayer();
 
+  const [shared, setShared] = useState(false);
   const { initialPlaylistId } = useNavigation();
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(initialPlaylistId);
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
@@ -400,8 +402,11 @@ export function PlaylistsScreen() {
   return (
     <div className="mx-auto w-full px-4 pb-6 pt-5 md:px-6 lg:px-8">
       <LibraryTabs />
-
-      {activePlaylist ? (
+      <div aria-label="Playlist visibility" className="my-3 flex flex-wrap gap-2">
+        <button className="min-h-[44px] rounded-xl bg-bg-surface px-3 aria-pressed:text-accent-primary" aria-pressed={!shared} onClick={() => setShared(false)}>My Playlists</button>
+        <button className="min-h-[44px] rounded-xl bg-bg-surface px-3 aria-pressed:text-accent-primary" aria-pressed={shared} onClick={() => setShared(true)}>SADify Playlists</button>
+      </div>
+      {shared ? <SharedPlaylists /> : activePlaylist ? (
         <div>
           <button
             type="button"

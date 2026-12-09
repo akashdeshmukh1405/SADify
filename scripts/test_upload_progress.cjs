@@ -6,7 +6,7 @@ const source = (path) => stripTypeScriptTypes(fs.readFileSync(path, 'utf8'));
 const { setImmediate: nextTick } = require('node:timers/promises');
 
 async function main() {
-  const { summarizeImportProgress, serializeImportQueue, restoreImportQueue, hasUnfinishedImport } = await import(url(source('src/lib/smartImport.ts')));
+  const { summarizeImportProgress, serializeImportQueue, restoreImportQueue, hasUnfinishedImport, describeImportFailure, failedImportCsv, failedRetryIds } = await import(url(source('src/lib/smartImport.ts')));
   const dependencies = {
     './songClassification': url(source('src/lib/songClassification.ts')),
     './audioMetadata': url('export const compressCoverImage=async(blob)=>blob;'),
@@ -111,6 +111,68 @@ async function main() {
   assert.equal(summarizeImportProgress(recovered.rows).percent, 50);
   assert.equal(summarizeImportProgress(recovered.rows).queued, 1);
   assert.equal(summarizeImportProgress([{ ...saved, transferredBytes: undefined }]).uploadedBytes, 0);
+  const failedAudio = { ...staged, coverBlob: null, coverSize: 0 };
+  const failures = [];
+  for (const scenario of ['network', 'expired', 'database', 'unique', 'ambiguous']) {
+    let doneSaving;
+    const committed = scenario === 'ambiguous';
+    globalThis.__progressSupabase.from = () => ({
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: committed ? { id: 'reconciled-song' } : null }) }) }),
+      insert: () => ({ select: () => ({
+        single: () => new Promise((resolve) => { doneSaving = resolve; }),
+      }) }),
+    });
+    const observed = [];
+    const attempt = uploadTrackToR2(failedAudio, 'fixture-admin', (event) => observed.push(event));
+    const outcome = attempt.catch((error) => error);
+    await nextTick();
+    const request = transfers.at(-1);
+    if (scenario === 'network') {
+      request.bytes(32000);
+      request.onerror(); request.onloadend();
+    } else if (scenario === 'expired') {
+      request.responseText = '<Error><Code>RequestExpired</Code><Message>Request has expired https://test.invalid/?X-Amz-Signature=SIGNATURE_FIXTURE</Message></Error>';
+      request.complete(403);
+    } else {
+      request.complete(200);
+      await nextTick();
+      doneSaving({ error: {
+        code: scenario === 'unique' ? '23505' : '23514',
+        message: 'Catalogue constraint rejected this song',
+        details: 'password=DB_SECRET_FIXTURE',
+      }, status: 409 });
+    }
+    const result = await outcome;
+    if (committed) {
+      assert.equal(result.song.id, 'reconciled-song');
+      continue;
+    }
+    assert.equal(observed.at(-1).stage, ['network','expired'].includes(scenario) ? 'Uploading audio' : 'Saving metadata');
+    assert.equal(result.code, { network: 'TRANSPORT_ERROR', expired: 'RequestExpired', database: '23514', unique: '23505' }[scenario]);
+    failures.push({ ...failedAudio, id: scenario, path: 'Hindi/' + scenario + '.mp3', status: 'Error',
+      failure: { stage: observed.at(-1).stage, reason: result.message } });
+  }
+  const invalid = { ...failedAudio, id: 'invalid', path: 'Hindi/corrupt.mp3', status: 'Invalid File', selected: false,
+    reason: 'Corrupt MP3' };
+  const persisted = serializeImportQueue({ rows: [saved, ...failures, invalid] });
+  assert.doesNotMatch(persisted, /SIGNATURE_FIXTURE|DB_SECRET_FIXTURE|https:\/\/test\.invalid/);
+  const restoredFailures = restoreImportQueue(persisted).rows;
+  assert.equal(describeImportFailure(restoredFailures[2]).stage, 'Uploading audio');
+  assert.match(describeImportFailure(restoredFailures[2]).reason, /HTTP 403.*RequestExpired.*URL redacted/);
+  assert.equal(restoreImportQueue(serializeImportQueue({ rows: [invalid] })).rows[0].status, 'Invalid File');
+  assert.equal(describeImportFailure(invalid).stage, 'Validating audio');
+  assert.deepEqual(failedRetryIds([saved, ...failures, invalid]), ['network','expired','database','unique']);
+  assert.deepEqual(failedRetryIds(restoredFailures), []);
+  const csv = failedImportCsv([saved, { ...failures[0], title: '=cmd(),"two"' }, ...failures.slice(1), invalid]);
+  assert.match(csv, /"'=cmd\(\),""two""","network.mp3"/);
+  assert.match(csv, /"corrupt.mp3".*"Validating audio"/);
+  assert.doesNotMatch(csv, /SIGNATURE_FIXTURE|DB_SECRET_FIXTURE|Hindi\//);
+  const partial = summarizeImportProgress([
+    ...Array.from({ length: 41 }, (_, i) => ({ ...saved, size: i ? 4440000 : 4270000, coverSize: 0 })),
+    ...Array.from({ length: 3 }, (_, i) => ({ ...failures[0], size: i ? 4500000 : 4760000, transferredBytes: 0 })),
+  ]);
+  assert.deepEqual([partial.saved, partial.failed, partial.percent], [41, 3, 92]);
+  console.log('PASS: mocked interrupted transport, expired signed URL, database rejection, unique constraint classification, ambiguous commit recovery, redacted persistence/CSV, and 41/3 partial batch.');
   console.log('PASS: terminal snapshots discarded; duplicates excluded from saved counts and bytes; mixed batches, fresh batches and interrupted recovery.');
   console.log('PASS: actual XHR byte events for artwork/audio, saving capped at 99%, 100% after commit, persisted Hindi/Romantic, resumable reuse, and cancellation in both transfers. Supabase and R2 mocked.');
 }

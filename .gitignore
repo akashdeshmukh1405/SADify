@@ -70,3 +70,26 @@ database-backups/
 *.sqlite
 *.sqlite3
 *.db
+
+# Detached release proofs and local signing configuration
+*.release-proof.json
+*-release-proof.json
+signing.properties
+*.password
+.pgpass
+.npmrc
+
+# Emulator data and local tool state
+*.avd/
+.android/
+*.qcow2
+userdata*.img
+cache.img
+release-avds/
+release-nav-avd/
+.kotlin/
+.vercel/
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm

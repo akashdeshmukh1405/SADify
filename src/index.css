@@ -45,37 +45,37 @@
 
 @layer utilities {
   .pt-safe {
-    padding-top: env(safe-area-inset-top, 0px);
+    padding-top: var(--safe-area-top);
   }
 
   .pb-safe {
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-bottom: var(--safe-area-bottom);
   }
 
   .pl-safe {
-    padding-left: env(safe-area-inset-left, 0px);
+    padding-left: var(--safe-area-left);
   }
 
   .pr-safe {
-    padding-right: env(safe-area-inset-right, 0px);
+    padding-right: var(--safe-area-right);
   }
 
   .px-safe {
-    padding-left: env(safe-area-inset-left, 0px);
-    padding-right: env(safe-area-inset-right, 0px);
+    padding-left: var(--safe-area-left);
+    padding-right: var(--safe-area-right);
   }
 
   .py-safe {
-    padding-top: env(safe-area-inset-top, 0px);
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-top: var(--safe-area-top);
+    padding-bottom: var(--safe-area-bottom);
   }
 
   .mb-safe {
-    margin-bottom: env(safe-area-inset-bottom, 0px);
+    margin-bottom: var(--safe-area-bottom);
   }
 
   .mt-safe {
-    margin-top: env(safe-area-inset-top, 0px);
+    margin-top: var(--safe-area-top);
   }
 }
 
@@ -101,7 +101,7 @@
 /* Listening surfaces */
 .sadify-shell {
   background: #080b0a;
-  padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+  padding-inline: var(--safe-area-left) var(--safe-area-right);
 }
 .sadify-content { max-width: 1500px; }
 .mobile-masthead { background: #0b100e; border-bottom: 1px solid #202a25; }
@@ -144,7 +144,7 @@
 .cover-card:hover { background: #1c2a22; border-color: #3a5546; transform: translateY(-2px); }
 .cover-play { position: absolute; bottom: .38rem; right: .38rem; display: grid; place-items: center; width: 2.05rem; height: 2.05rem; color: #09160e; background: #4de5a9; border-radius: 50%; box-shadow: 0 3px 12px #0007; }
 .cover-play svg { margin-left: 2px; }
-.now-player { background: radial-gradient(ellipse at 46% 26%, #224737 0, #152d22 33%, #101a15 62%, #0b110d 100%); padding-top: calc(env(safe-area-inset-top, 0px) + 12px); padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); padding-inline: max(clamp(1rem, 3vw, 1.75rem), env(safe-area-inset-left, 0px)) max(clamp(1rem, 3vw, 1.75rem), env(safe-area-inset-right, 0px)); }
+.now-player { background: radial-gradient(ellipse at 46% 26%, #224737 0, #152d22 33%, #101a15 62%, #0b110d 100%); padding-top: calc(var(--safe-area-top) + 12px); padding-bottom: calc(var(--safe-area-bottom) + 12px); padding-inline: max(clamp(1rem, 3vw, 1.75rem), var(--safe-area-left)) max(clamp(1rem, 3vw, 1.75rem), var(--safe-area-right)); }
 .now-cover { width: min(100%, 340px, 49dvh) !important; box-shadow: 0 22px 50px #0008; }
 .player-dock { background: #101a15; border-top: 1px solid #293c31; }
 :where(button, input, a, [tabindex]):focus-visible { outline: 2px solid #72f0b8; outline-offset: 2px; }

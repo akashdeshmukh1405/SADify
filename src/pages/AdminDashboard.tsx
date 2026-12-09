@@ -1,4 +1,6 @@
+import { ReleaseManagement } from '../components/admin/ReleaseManagement';
 import { canDeleteCatalogue, type CatalogueDeletionFailure, type CatalogueDeletionItem } from '../lib/catalogueDeletion';
+import { SharedPlaylists } from '../components/playlists/SharedPlaylists';
 import { AutoOrganizeLibrary } from '../components/admin/AutoOrganizeLibrary';
 import { getSongLanguage, getSongMood, SONG_MOODS, UPLOAD_LANGUAGES, type SongMood } from '../lib/songClassification';
 import {
@@ -550,7 +552,9 @@ export function AdminDashboard() {
 
       {/* Live Storage Meter */}
       <StorageMeter stats={storageStats} />
+      <ReleaseManagement />
       <AutoOrganizeLibrary />
+      <details className="space-y-3 rounded-2xl border border-white/10 p-3"><summary className="cursor-pointer font-semibold">Shared playlist management</summary><SharedPlaylists manage /></details>
 
       {/* Live User Activity & Listening Analytics */}
       <ErrorBoundary compact title="Live User Analytics Unavailable" onReset={() => void refreshLibrary()}>

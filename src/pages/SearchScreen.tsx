@@ -1,9 +1,11 @@
 import { getSongMood, matchesSongClassification, songSearchText, SONG_MOODS, UPLOAD_LANGUAGES } from '../lib/songClassification';
 import { Search, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { SharedPlaylists } from '../components/playlists/SharedPlaylists';
 import { SongRow } from '../components/common/SongRow';
 import { MyRequestsList } from '../components/songs/MyRequestsList';
 import { RequestSongBox } from '../components/songs/RequestSongBox';
+import { useAuth } from '../context/AuthContext';
 import { useLibrary } from '../context/LibraryContext';
 import { useNavigation } from '../context/NavigationContext';
 
@@ -11,8 +13,10 @@ const LANGUAGE_CHIPS = ['All', ...UPLOAD_LANGUAGES] as const;
 const moodChip = 'min-h-[38px] rounded-full border border-white/10 bg-bg-elevated px-3.5 text-xs font-semibold text-text-muted aria-pressed:border-accent-primary aria-pressed:bg-accent-primary aria-pressed:text-bg-primary';
 
 export function SearchScreen() {
-  const { songs, loading } = useLibrary();
+  const { user } = useAuth();
+  const { songs, playlists, loading } = useLibrary();
   const {
+    navigate,
     selectedGenreFilter,
     selectedMoodFilter,
     setSelectedMoodFilter,
@@ -21,6 +25,7 @@ export function SearchScreen() {
     setSelectedLanguageFilter,
   } = useNavigation();
 
+  const [playlistSearch, setPlaylistSearch] = useState(false);
   const [query, setQuery] = useState('');
   const moods = useMemo(() => {
     const present = new Set(songs.map(getSongMood));
@@ -40,6 +45,13 @@ export function SearchScreen() {
       (!activeGenre || song.genre === activeGenre) && (!q || songSearchText(song).includes(q)));
   }, [songs, query, activeGenre, activeLanguage, selectedMoodFilter]);
 
+  const personalResults = useMemo(() => {
+    if (!playlistSearch || !user) return [];
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return playlists.filter((playlist) => playlist.owner_id === user.id &&
+      words.every((word) => (playlist.name + ' ' + (playlist.description ?? '')).toLowerCase().includes(word)));
+  }, [playlistSearch, playlists, query, user]);
+
   return (
     <div className="space-y-4 px-4 pb-6 pt-4 md:px-6 lg:px-8">
       <header>
@@ -49,6 +61,11 @@ export function SearchScreen() {
         </p>
       </header>
 
+      <div aria-label="Search type" className="flex gap-2">
+        <button className={moodChip} aria-pressed={!playlistSearch} onClick={() => setPlaylistSearch(false)}>Songs</button>
+        <button className={moodChip} aria-pressed={playlistSearch} onClick={() => setPlaylistSearch(true)}>Playlists</button>
+      </div>
+
       {/* Search Input */}
       <div className="flex min-h-[48px] items-center gap-2.5 rounded-2xl border border-white/10 bg-bg-elevated px-3.5 focus-within:border-accent-primary/60">
         <Search className="h-4 w-4 shrink-0 text-text-muted" />
@@ -56,8 +73,8 @@ export function SearchScreen() {
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search Marathi, Hindi, Gujarati, Romantic..."
-          aria-label="Search songs"
+          placeholder={playlistSearch ? "Search shared playlists" : "Search Marathi, Hindi, Gujarati, Romantic..."}
+          aria-label={playlistSearch ? "Search playlists" : "Search songs"}
           className="w-full bg-transparent text-sm text-text-primary placeholder:text-text-muted/60 focus:outline-none"
         />
         {(query || activeGenre || activeLanguage || selectedMoodFilter) && (
@@ -77,6 +94,14 @@ export function SearchScreen() {
         )}
       </div>
 
+      {playlistSearch ? <>
+        {personalResults.length > 0 && <section className="space-y-2" aria-label="Matching personal playlists">
+          <h2 className="font-semibold">My Playlists</h2>
+          <div className="flex flex-wrap gap-2">{personalResults.map((playlist) => <button key={playlist.id} className={moodChip}
+            onClick={() => navigate('PlaylistsScreen', { playlistId: playlist.id })}>{playlist.name}</button>)}</div>
+        </section>}
+        <SharedPlaylists search={query} />
+      </> : <>
       {/* Language Filter Chips */}
       <div className="flex gap-2 overflow-x-auto pb-1 md:flex-wrap md:overflow-visible">
         {LANGUAGE_CHIPS.map((lang) => {
@@ -176,6 +201,7 @@ export function SearchScreen() {
       </div>
 
       <MyRequestsList />
+      </>}
     </div>
   );
 }

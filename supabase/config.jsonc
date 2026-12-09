@@ -454,7 +454,8 @@
     "manage-users": { "verify_jwt": false },
     "get-upload-url": { "verify_jwt": true },
     "get-stream-url": { "verify_jwt": true },
-    "delete-r2-objects": { "verify_jwt": true }
+    "delete-r2-objects": { "verify_jwt": true },
+    "app-releases": { "verify_jwt": true }
   },
 
   "edge_runtime": {

@@ -86,6 +86,8 @@ function createFallbackWavUrl(song: Song): string {
 export function DownloadProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const [downloads, setDownloads] = useState<DownloadedSongRecord[]>([]);
+  const downloadsRef = useRef(downloads);
+  downloadsRef.current = downloads;
   const [downloadStates, setDownloadStates] = useState<Record<string, DownloadTaskProgress>>({});
   const [availableStorageBytes, setAvailableStorageBytes] = useState<number | undefined>(undefined);
   const [isPersistentStorage, setIsPersistentStorage] = useState<boolean>(false);
@@ -251,17 +253,16 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
       if (!uid) return;
       if (songsInFlightRef.current.has(song.id)) return;
 
-      // Duplicate download guard
-      const alreadyExists = downloads.some(
-        (d) => d.song.id === song.id || (Boolean(song.file_hash) && d.fileHash === song.file_hash)
+      const alreadyExists = () => downloadsRef.current.some(
+        (d) => d.userId === uid && (d.song.id === song.id || (Boolean(song.file_hash) && d.fileHash === song.file_hash))
       );
-      if (alreadyExists) {
+      const markAlreadyDownloaded = () => {
         setDownloadStates((prev) => ({
           ...prev,
           [song.id]: { status: 'downloaded', progressPct: 100 },
         }));
-        return;
-      }
+      };
+      if (alreadyExists()) { markAlreadyDownloaded(); return; }
 
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         setDownloadStates((prev) => ({
@@ -277,6 +278,8 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
 
       // Pre-check available device/browser storage when reported
       const latestStats = await getOfflineStorageStats(uid).catch(() => null);
+      if (activeUserIdRef.current !== uid || songsInFlightRef.current.has(song.id)) return;
+      if (alreadyExists()) { markAlreadyDownloaded(); return; }
       if (latestStats?.availableBytes !== undefined) {
         setAvailableStorageBytes(latestStats.availableBytes);
         const minNeeded = Math.max(song.file_size_bytes || 0, 2 * 1024 * 1024) + 15 * 1024 * 1024;
@@ -353,7 +356,9 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
 
         if (activeUserIdRef.current !== uid) return;
 
-        setDownloads((prev) => [record, ...prev.filter((item) => item.song.id !== song.id)]);
+        const updated = [record, ...downloadsRef.current.filter((item) => item.song.id !== song.id)];
+        downloadsRef.current = updated;
+        setDownloads(updated);
         setDownloadStates((prev) => ({
           ...prev,
           [song.id]: { status: 'downloaded', progressPct: 100 },
@@ -385,7 +390,7 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [user?.id, downloads]
+    [user?.id]
   );
 
   const downloadPlaylist = useCallback(

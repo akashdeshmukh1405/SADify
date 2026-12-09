@@ -5,8 +5,9 @@ import { useNavigation } from '../../context/NavigationContext';
 import { compressCoverImage, extractAudioMetadata, type ExtractedAudioMetadata } from '../../lib/audioMetadata';
 import { buildCsvLookupMap, downloadSampleCsvTemplate, findMatchingCsvRow, parseCsvMetadata } from '../../lib/csvMetadata';
 import { formatDuration } from '../../lib/format';
-import { MAX_IMPORT_FILES, hasUnfinishedImport, importPlaylistOrder, loadImportCovers, processImportQueue, readDroppedImport, restoreImportQueue, retryImport, saveImportCovers, selectFitting, serializeImportQueue, summarizeImportProgress, type ImportFile } from '../../lib/smartImport';
+import { MAX_IMPORT_FILES, describeImportFailure, failedImportCsv, failedImportRows, failedRetryIds, importOriginalFilename, safeImportReason, hasUnfinishedImport, importPlaylistOrder, loadImportCovers, processImportQueue, readDroppedImport, restoreImportQueue, retryImport, saveImportCovers, selectFitting, serializeImportQueue, summarizeImportProgress, type ImportFailure, type ImportFile } from '../../lib/smartImport';
 import { ImportUploadError, uploadTrackToR2, type StagedUploadItem, type UploadProgress } from '../../lib/storageService';
+import { listSharedPlaylists, saveSharedPlaylist, writeSharedTracks, type SharedPlaylist } from '../../lib/sharedPlaylists';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { isAllowedAudioFile, lookupImportHashes, possibleDuplicateKey } from '../../lib/uploadValidator';
 import type { Song } from '../../types';
@@ -32,13 +33,14 @@ type Entry = Omit<StagedUploadItem, 'file'> & {
   transfer?: UploadProgress;
   transferredBytes?: number;
   catalogueDuplicate?: boolean;
+  failure?: ImportFailure;
 };
 type Capacity = { total_songs: number; total_bytes: number; pending_songs: number; pending_bytes: number; max_songs: number; max_bytes: number; resumable_attempts: string[] };
-type Snapshot = { rows: Entry[]; folder: string; playlistId: string; playlistName: string; batchLanguage?: string; batchMood?: SongMood | '' };
+type Snapshot = { rows: Entry[]; folder: string; playlistId: string; playlistName: string; batchLanguage?: string; batchMood?: SongMood | 'Mixed' | ''; sharedDraftId?: string; playlistPending?: boolean; sharedLinkedIds?: string[]; includeExisting?: boolean };
 const controls = 'min-h-[38px] rounded-xl border border-white/10 bg-bg-primary px-3 text-sm disabled:opacity-40';
 const rowHeight = 72;
-const batchLanguages = ['Hindi', 'Marathi', 'Gujarati', 'English', 'Punjabi', 'Other'] as const;
-const batchCategories = ['General', 'Romantic', 'Sad', 'Motivational', 'DJ / Dance', 'Party', 'Lo-Fi', 'Devotional', 'Chill'] as const satisfies readonly SongMood[];
+const batchLanguages = ['Hindi', 'Marathi', 'Gujarati', 'English', 'Punjabi', 'Mixed', 'Other'] as const;
+const batchCategories = ['General', 'Romantic', 'Sad', 'Motivational', 'DJ / Dance', 'Party', 'Lo-Fi', 'Devotional', 'Chill', 'Mixed'] as const;
 const transferSize = (bytes: number) => bytes >= 1e9 ? (bytes / 1e9).toFixed(2) + ' GB' : (bytes / 1e6).toFixed(2) + ' MB';
 const canEdit = (row: Entry) => row.status === 'Ready' || row.status === 'Error';
 const rowMood = (row: Entry) => asSongMood(row.importMetadata?.mood) ?? asSongMood(row.genre) ?? 'General';
@@ -81,15 +83,22 @@ function ImportWorkspace({ userId }: { userId: string }) {
   const [folder, setFolder] = useState(initial.folder);
   const [playlistId, setPlaylistId] = useState(initial.playlistId);
   const [playlistName, setPlaylistName] = useState(initial.playlistName);
-  const [batchLanguage, setBatchLanguage] = useState(() => {
+  const [batchLanguageChoice, setBatchLanguage] = useState(() => {
+    if (initial.batchLanguage === 'Mixed') return 'Mixed';
     const language = asUploadLanguage(initial.batchLanguage ?? uploadPrefill?.language);
     return language && language !== 'Unknown' ? language : '';
   });
-  const [batchMood, setBatchMood] = useState<SongMood | ''>(asSongMood(initial.batchMood) ?? '');
-  const [includeExisting, setIncludeExisting] = useState(false);
+  const [batchMoodChoice, setBatchMood] = useState<SongMood | 'Mixed' | ''>(initial.batchMood === 'Mixed' ? 'Mixed' : asSongMood(initial.batchMood) ?? '');
+  const batchLanguage = batchLanguageChoice === 'Mixed' ? '' : batchLanguageChoice;
+  const batchMood = batchMoodChoice === 'Mixed' ? '' : batchMoodChoice;
+  const [includeExisting, setIncludeExisting] = useState(initial.includeExisting ?? false);
+  const [sharedPlaylists, setSharedPlaylists] = useState<SharedPlaylist[]>([]);
+  const [sharedLoadFailed, setSharedLoadFailed] = useState(false);
+  const playlistSync = useRef({ draftId: initial.sharedDraftId, pending: Boolean(initial.playlistPending), linked: initial.sharedLinkedIds ?? [] });
   const [capacity, setCapacity] = useState<Capacity>();
   const [scanning, setScanning] = useState('');
   const [notice, setNotice] = useState('');
+  const [failureNotice, setFailureNotice] = useState('');
   const [persistenceError, setPersistenceError] = useState(false);
   const [running, setRunning] = useState(false);
   const [paused, setPaused] = useState(() => initial.rows.some((row) => Boolean(row.reservationAudioKey) && row.status === 'Ready'));
@@ -110,11 +119,16 @@ function ImportWorkspace({ userId }: { userId: string }) {
   const controller = useRef<AbortController | null>(null);
   const autoResume = useRef(false);
   const retryOnly = useRef<Set<string> | undefined>(undefined);
-  const latestOptions = useRef({ folder, playlistId, playlistName, batchLanguage, batchMood });
+  const latestOptions = useRef({ folder, playlistId, playlistName, batchLanguage: batchLanguageChoice, batchMood: batchMoodChoice, includeExisting });
+  useEffect(() => {
+    let active = true;
+    listSharedPlaylists().then((items) => { if (active) setSharedPlaylists(items); }, () => { if (active) setSharedLoadFailed(true); });
+    return () => { active = false; };
+  }, []);
 
   function persist(next: Entry[]) {
     try {
-      localStorage.setItem(queueKey, serializeImportQueue({ ...latestOptions.current, rows: next }));
+      localStorage.setItem(queueKey, serializeImportQueue({ ...latestOptions.current, sharedDraftId: playlistSync.current.draftId, playlistPending: playlistSync.current.pending, sharedLinkedIds: playlistSync.current.linked, rows: next }));
       setPersistenceError(false);
     } catch { setPersistenceError(true); }
   }
@@ -130,9 +144,9 @@ function ImportWorkspace({ userId }: { userId: string }) {
   }
 
   useEffect(() => {
-    latestOptions.current = { folder, playlistId, playlistName, batchLanguage, batchMood };
+    latestOptions.current = { folder, playlistId, playlistName, batchLanguage: batchLanguageChoice, batchMood: batchMoodChoice, includeExisting };
     persist(current.current);
-  }, [folder, playlistId, playlistName, batchLanguage, batchMood]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [folder, playlistId, playlistName, batchLanguageChoice, batchMoodChoice, includeExisting]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const offline = () => {
       if (controller.current && !stopped.current) autoResume.current = true;
@@ -205,7 +219,7 @@ function ImportWorkspace({ userId }: { userId: string }) {
     try {
       const picked = await input();
       const candidates = picked.filter(({ file }) => isAllowedAudioFile(file));
-      if (candidates.length && current.current.length && !hasUnfinishedImport(current.current)) clearCompleted(true);
+      if (candidates.length && current.current.length && !hasUnfinishedImport(current.current) && !playlistSync.current.pending) clearCompleted(true);
       const restoring = current.current.some((row) => !row.file && row.fileHash && !['Saved', 'Duplicate Skipped'].includes(row.status));
       const slots = MAX_IMPORT_FILES - current.current.length;
       const files = candidates.slice(0, restoring ? MAX_IMPORT_FILES : Math.max(0, slots));
@@ -253,7 +267,7 @@ function ImportWorkspace({ userId }: { userId: string }) {
         } catch (error) {
           staged.push({ id: crypto.randomUUID(), path, file, size: file.size, coverSize: 0, fileHash: '', durationSeconds: 0,
             title: file.name, artist: '', album: '', genre: '', language: '', coverBlob: null, status: 'Invalid File',
-            reason: error instanceof Error ? error.message : 'Unreadable audio', selected: false });
+            failure: { stage: 'Validating audio', reason: safeImportReason(error instanceof Error ? error.message : 'Unreadable audio') }, selected: false });
         }
       }
 
@@ -279,10 +293,10 @@ function ImportWorkspace({ userId }: { userId: string }) {
           const match = stagedByHash.get(row.fileHash);
           if (!match) return row;
           const known = context?.get(row.fileHash);
-          if (known && known.audio_r2_key === row.reservationAudioKey) return { ...row, status: 'Saved' as const, savedId: known.id, reason: undefined };
+          if (known && known.audio_r2_key === row.reservationAudioKey) return { ...row, status: 'Saved' as const, savedId: known.id, reason: undefined, failure: undefined };
           const cover = restoredCovers.get(row.id) ?? match.coverBlob;
-          return known ? { ...row, status: 'Duplicate Skipped' as const, catalogueDuplicate: true, catalogueId: known.id, selected: false, transfer: undefined, transferredBytes: 0, reason: 'Already saved in the catalogue' }
-            : { ...row, file: match.file, coverBlob: cover, coverSize: cover?.size ?? 0, status: 'Ready' as const, reason: undefined };
+          return known ? { ...row, status: 'Duplicate Skipped' as const, catalogueDuplicate: true, catalogueId: known.id, selected: false, transfer: undefined, transferredBytes: 0, reason: 'Already saved in the catalogue', failure: undefined }
+            : { ...row, file: match.file, coverBlob: cover, coverSize: cover?.size ?? 0 };
         });
         if (restoring) return restored;
         return [...restored, ...staged.map((row): Entry => {
@@ -313,13 +327,14 @@ function ImportWorkspace({ userId }: { userId: string }) {
   }
 
   function clearCompleted(startNew = false) {
-    const removed = current.current.filter((row) => startNew || ['Saved', 'Duplicate Skipped', 'Invalid File'].includes(row.status));
+    const removed = current.current.filter((row) => startNew || ['Saved', 'Duplicate Skipped'].includes(row.status));
     const ids = new Set(removed.map((row) => row.id));
     if (startNew) {
       setFolder('');
       setPlaylistName('');
       setPlaylistId('');
       setIncludeExisting(false);
+      playlistSync.current = { pending: false, draftId: undefined, linked: [] };
       latestOptions.current = { ...latestOptions.current, folder: '', playlistId: '', playlistName: '' };
       setPaused(false);
       autoResume.current = false;
@@ -328,6 +343,7 @@ function ImportWorkspace({ userId }: { userId: string }) {
     update((items) => items.filter((row) => !ids.has(row.id)));
     setSpeed(0);
     setNotice('');
+    setFailureNotice('');
     setEditId('');
     setSearch('');
     setFilter('All');
@@ -368,12 +384,15 @@ function ImportWorkspace({ userId }: { userId: string }) {
     setRunning(true);
     setPaused(false);
     setSpeed(0);
+    const sharedDestination = playlistId.startsWith('shared:') || playlistId === 'shared-new';
     const saved: Array<{ row: Entry; song: Song }> = [];
     let attempted = 0;
     try {
+      if (playlistId === 'shared-new' && !playlistName.trim()) throw new Error('Enter a shared playlist name before uploading.');
       const limits = await loadCapacity();
       const eligible = current.current.filter((row) =>
-        row.status === 'Ready' && row.file && (!only || only.has(row.id)) && row.selected && (!row.possibleDuplicate || row.possibleApproved));
+        (only ? only.has(row.id) && (row.status === 'Error' || row.status === 'Ready') : row.status === 'Ready' && row.selected) &&
+        row.file && (!row.possibleDuplicate || row.possibleApproved));
       const resumable = new Set(limits.resumable_attempts);
       const fit = [...eligible.filter((row) => resumable.has(row.id)), ...selectFitting(eligible.filter((row) => !resumable.has(row.id)), Math.max(0, limits.max_songs - limits.total_songs - limits.pending_songs),
         Math.max(0, limits.max_bytes - limits.total_bytes - limits.pending_bytes), (row) => row.size + row.coverSize)];
@@ -381,6 +400,11 @@ function ImportWorkspace({ userId }: { userId: string }) {
       if (!fit.length && !(playlistId && current.current.some((row) => row.savedId || (includeExisting && row.selected && row.catalogueId)))) {
         setNotice('No selected tracks are ready and within the available quota.');
         return;
+      }
+      if (sharedDestination) {
+        playlistSync.current.pending = true;
+        if (playlistId === 'shared-new') playlistSync.current.draftId ??= crypto.randomUUID();
+        persist(current.current);
       }
       await processImportQueue(fit, async (row) => {
         if (!row.file) return;
@@ -404,43 +428,90 @@ function ImportWorkspace({ userId }: { userId: string }) {
             }, abort.signal,
               (reservationAudioKey) => patch(row.id, { reservationAudioKey })),
             (error) => !abort.signal.aborted && !stopped.current && navigator.onLine &&
-              (error instanceof ImportUploadError ? (error.status ?? 0) >= 500 : /network|timeout|HTTP (403|429|5\d\d)/i.test(String(error)))
+              (error instanceof ImportUploadError ? ((error.status ?? 0) >= 500 || error.status === 429 ||
+                ['TRANSPORT_ERROR', 'TRANSPORT_TIMEOUT', 'RequestExpired', 'ExpiredToken'].includes(error.code ?? '')) : /network|timeout|HTTP (403|429|5\d\d)/i.test(String(error)))
           );
           const localSong = !isSupabaseConfigured ? (addSongs([song])[0] ?? song) : song;
           saved.push({ row, song: localSong });
           patch(row.id, { status: 'Saved', savedId: localSong.id, coverBlob: null,
-            language: localSong.language, importMetadata: localSong.import_metadata, coverSize: localSong.cover_size_bytes ?? row.coverSize, transfer: undefined });
+            language: localSong.language, importMetadata: localSong.import_metadata, coverSize: localSong.cover_size_bytes ?? row.coverSize, transfer: undefined, failure: undefined });
           if (row.artworkOverride) void saveImportCovers(queueKey, [row.id]).catch(() => undefined);
         } catch (error) {
-          if (error instanceof ImportUploadError && error.code === 'DUPLICATE') {
+          const latest = current.current.find((item) => item.id === row.id);
+          const uploadError = error instanceof ImportUploadError ? error : undefined;
+          if (uploadError?.code === 'DUPLICATE' || uploadError?.code === '23505') {
             const existing = await lookupImportHashes([row.fileHash], songs).catch(() => undefined);
-            patch(row.id, { status: 'Duplicate Skipped', catalogueDuplicate: true, transfer: undefined, transferredBytes: 0, reason: error.message, catalogueId: existing?.get(row.fileHash)?.id, selected: false });
+            const match = existing?.get(row.fileHash);
+            if (match && match.audio_r2_key === latest?.reservationAudioKey) {
+              patch(row.id, { status: 'Saved', savedId: match.id, reason: undefined, failure: undefined, transfer: undefined, coverBlob: null });
+              if (row.artworkOverride) void saveImportCovers(queueKey, [row.id]).catch(() => undefined);
+              await refreshLibrary().catch(() => undefined);
+              return;
+            }
+            if (match || uploadError.code === 'DUPLICATE') {
+              patch(row.id, { status: 'Duplicate Skipped', catalogueDuplicate: true, transfer: undefined, transferredBytes: 0,
+                reason: 'Identical file is already in the catalogue', failure: undefined, catalogueId: match?.id, selected: false });
+              return;
+            }
+          }
+          const reason = safeImportReason([
+            error instanceof Error ? error.message : 'Upload failed without an error response.',
+            uploadError?.status && 'HTTP ' + uploadError.status,
+            uploadError?.code && 'Code ' + uploadError.code,
+          ].filter(Boolean).join(' · '));
+          const failure = { stage: latest?.transfer?.stage ?? 'Preparing', reason };
+          if (abort.signal.aborted) {
+            patch(row.id, { status: row.status, reason: row.reason, failure: row.failure });
           } else {
-            const resumable = abort.signal.aborted || !navigator.onLine;
-            patch(row.id, { status: resumable ? 'Ready' : 'Error', reason: resumable ? 'Upload stopped. Resume to try again.' : error instanceof Error ? error.message : 'Upload failed' });
+            patch(row.id, { status: 'Error', reason, failure });
+            if (!navigator.onLine && autoResume.current) retryOnly.current = new Set([
+              ...current.current.filter((item) => item.status === 'Ready' && item.selected && (!only || only.has(item.id))).map((item) => item.id),
+              ...(retryOnly.current ?? []), row.id,
+            ]);
           }
         }
       }, () => stopped.current || abort.signal.aborted || !navigator.onLine);
 
-      if (saved.length && isSupabaseConfigured) await refreshLibrary();
+      if (saved.length && isSupabaseConfigured) await refreshLibrary().catch(() => undefined);
       const additions = importPlaylistOrder(current.current, includeExisting);
       if (playlistId && additions.length && navigator.onLine && !abort.signal.aborted) {
         let target = playlistId;
-        if (target === 'new') {
+        if (sharedDestination) {
+          if (target === 'shared-new') {
+            const id = playlistSync.current.draftId!;
+            await saveSharedPlaylist(id, { name: playlistName.trim(), description: '', language: batchLanguage || 'Mixed',
+              category: batchMood || 'Mixed', cover_song_id: null }, true);
+            target = 'shared:' + id;
+            setPlaylistId(target);
+            latestOptions.current = { ...latestOptions.current, playlistId: target };
+            persist(current.current);
+          }
+          const linked = new Set(playlistSync.current.linked);
+          const pending = additions.filter((id) => !linked.has(id));
+          if (pending.length) await writeSharedTracks(target.slice('shared:'.length), pending);
+          playlistSync.current.linked = [...new Set([...linked, ...pending])];
+          playlistSync.current.pending = false;
+          persist(current.current);
+          void listSharedPlaylists().then(setSharedPlaylists).catch(() => undefined);
+        } else if (target === 'new') {
           if (!playlistName.trim()) throw new Error('Enter a playlist name to add imported tracks.');
           target = (await createPlaylist({ name: playlistName.trim(), ownerId: userId, description: null })).id;
           setPlaylistId(target);
           latestOptions.current = { ...latestOptions.current, playlistId: target };
           persist(current.current);
         }
-        await addSongsToPlaylistBatch(target, [...new Set(additions)]);
+        if (!sharedDestination) await addSongsToPlaylistBatch(target, additions);
+      }
+      if (sharedDestination && !additions.length) {
+        playlistSync.current.pending = false;
+        persist(current.current);
       }
       await loadCapacity().catch(() => undefined);
       setNotice(summarizeImportProgress(current.current).allAlreadyExist ? '' : saved.length
         ? 'Saved ' + saved.length + ' of ' + attempted + ' attempted tracks. ' + (eligible.length - fit.length) + ' did not fit this run.'
         : 'No songs were saved in this run. Check the queue for details.');
     } catch (error) {
-      setNotice((saved.length ? 'Saved ' + saved.length + ' tracks. ' : '') + (error instanceof Error ? error.message : 'Import failed.'));
+      setNotice((saved.length ? 'Saved ' + saved.length + ' tracks. ' : '') + (error instanceof Error ? safeImportReason(error.message) : 'Import failed.'));
     } finally {
       controller.current = null;
       busy.current = false;
@@ -480,7 +551,9 @@ function ImportWorkspace({ userId }: { userId: string }) {
   const transferring = rows.some((row) => row.status === 'Uploading' &&
     (row.transfer?.stage === 'Uploading audio' || row.transfer?.stage === 'Uploading artwork'));
   const showSpeed = running && transferring && speed > 0;
-  const retryable = rows.some((row) => row.status === 'Error' && row.file);
+  const failures = failedImportRows(rows);
+  const retryable = failedRetryIds(rows).length > 0;
+  const canRetry = !running && !scanning && online;
   const ready = rows.filter((row) => row.status === 'Ready' && Boolean(row.file) && (!row.possibleDuplicate || row.possibleApproved));
   const selected = ready.filter((row) => row.selected);
   const canUpdatePlaylist = Boolean(playlistId && rows.some((row) => row.savedId || (includeExisting && row.selected && row.catalogueId)));
@@ -501,18 +574,18 @@ function ImportWorkspace({ userId }: { userId: string }) {
     <section className="min-w-0 space-y-4 rounded-3xl bg-bg-elevated p-3 sm:p-5">
       <fieldset disabled={running || Boolean(scanning)} className="grid grid-cols-2 gap-3 rounded-2xl border border-white/10 bg-bg-primary p-3">
         <label className="grid min-w-0 gap-1.5 text-sm font-semibold">Language
-          <select className={controls + ' w-full min-w-0'} value={batchLanguage} onChange={(event) => {
+          <select className={controls + ' w-full min-w-0'} value={batchLanguageChoice} onChange={(event) => {
             const language = batchLanguages.find((value) => value === event.target.value) ?? '';
             setBatchLanguage(language);
-            update((items) => items.map((row) => canEdit(row) && !row.languageOverride ? { ...row, language: language || row.detectedLanguage || asUploadLanguage(row.language) || 'Unknown' } : row));
+            update((items) => items.map((row) => canEdit(row) && !row.languageOverride ? { ...row, language: (language === 'Mixed' ? '' : language) || row.detectedLanguage || asUploadLanguage(row.language) || 'Unknown' } : row));
           }}>
             <option value="">Auto Detect</option>{batchLanguages.map((language) => <option key={language}>{language}</option>)}
           </select>
         </label>
         <label className="grid min-w-0 gap-1.5 text-sm font-semibold">Category
-          <select className={controls + ' w-full min-w-0'} value={batchMood} onChange={(event) => {
+          <select className={controls + ' w-full min-w-0'} value={batchMoodChoice} onChange={(event) => {
             const mood = asSongMood(event.target.value) ?? '';
-            setBatchMood(mood);
+            setBatchMood(event.target.value === 'Mixed' ? 'Mixed' : mood);
             update((items) => items.map((row) => canEdit(row) && !row.moodOverride ? { ...row, importMetadata: withMood(row, mood || row.detectedMood || rowMood(row)) } : row));
           }}>
             <option value="">Auto Detect</option>{batchCategories.map((mood) => <option key={mood}>{mood}</option>)}
@@ -684,11 +757,20 @@ function ImportWorkspace({ userId }: { userId: string }) {
         </details>}
         <details className="text-sm text-text-muted"><summary className="cursor-pointer">Add to a playlist</summary>
         <fieldset disabled={running} className="flex min-w-0 flex-wrap gap-2 [&_select]:max-w-full [&_input]:max-w-full">
-          <select className={controls} aria-label="Playlist destination" value={playlistId} onChange={(e) => setPlaylistId(e.target.value)}>
-            <option value="">No playlist</option><option value="new">New playlist</option>
+          <select className={controls} aria-label="Playlist destination" value={playlistId} onChange={(e) => {
+            playlistSync.current = { pending: false, draftId: undefined, linked: [] };
+            setPlaylistId(e.target.value);
+          }}>
+            <option value="">Upload without a playlist</option><option value="shared-new">Create a new shared playlist</option>
+            <optgroup label="Add to an existing shared playlist">
+              {playlistId.startsWith("shared:") && !sharedPlaylists.some((item) => "shared:" + item.id === playlistId) && <option value={playlistId}>{playlistName || "Previously selected shared playlist"}</option>}
+              {sharedPlaylists.map((item) => <option key={item.id} value={"shared:" + item.id}>{item.name}</option>)}
+            </optgroup>
+            <option value="new">Create a new personal playlist</option>
             {playlists.filter((playlist) => playlist.owner_id === userId).map((playlist) => <option key={playlist.id} value={playlist.id}>{playlist.name}</option>)}
           </select>
-          {playlistId === 'new' && <input className={controls} placeholder="Playlist name" value={playlistName} onChange={(e) => setPlaylistName(e.target.value)} />}
+          {(playlistId === 'new' || playlistId === 'shared-new') && <input className={controls} aria-label="Playlist name" maxLength={120} placeholder="Playlist name" value={playlistName} onChange={(e) => setPlaylistName(e.target.value)} />}
+          {sharedLoadFailed && <span>Shared playlist list unavailable. You can still upload without a playlist.</span>}
           <label><input type="checkbox" checked={includeExisting} onChange={(e) => setIncludeExisting(e.target.checked)} /> Include checked catalogue duplicates</label>
         </fieldset>
         </details>
@@ -696,9 +778,10 @@ function ImportWorkspace({ userId }: { userId: string }) {
           {unfinished && rows.some((row) => ['Saved', 'Duplicate Skipped', 'Invalid File'].includes(row.status)) &&
             <button type="button" className={controls} disabled={running || Boolean(scanning)} onClick={() => clearCompleted()}>Clear Completed</button>}
           <button type="button" className={controls} disabled={running || Boolean(scanning)} onClick={() => {
-            if (!unfinished || window.confirm('Discard the unfinished upload queue and start a new import? Songs already saved will stay in the library.')) clearCompleted(true);
+            if ((!unfinished && !playlistSync.current.pending) || window.confirm('Discard the unfinished upload queue and start a new import? Songs already saved will stay in the library.')) clearCompleted(true);
           }}>Start New Import</button>
         </div>
+        {canUpdatePlaylist && !selected.length && <button className={controls} disabled={running || Boolean(scanning) || !online} onClick={() => void upload()}>Add saved or selected existing songs to playlist</button>}
         {progress.allAlreadyExist && <p role="status" className="rounded-xl border border-emerald-400/25 p-3 text-sm text-emerald-100">All songs already exist. No new songs uploaded.</p>}
         {showProgress && <section aria-label="Upload progress" className="sticky bottom-0 z-10 max-h-[55dvh] space-y-2 overflow-y-auto rounded-2xl border border-emerald-500/35 bg-bg-primary p-3 shadow-2xl sm:max-h-none sm:p-4">
           <div className="flex items-center justify-between gap-3">
@@ -719,14 +802,61 @@ function ImportWorkspace({ userId }: { userId: string }) {
           <div className="flex flex-wrap gap-1.5">
             <button className={controls + ' border-emerald-400/50 bg-emerald-400/15 font-semibold text-emerald-200'} disabled={running || Boolean(scanning) || !online || (!selected.length && !canUpdatePlaylist)} onClick={() => void upload()}>Upload All</button>
             <button className={controls} disabled={!running || paused} onClick={() => { stopped.current = true; setPaused(true); }}>Pause</button>
-            <button className={controls} disabled={running || !paused || !online || !selected.length} onClick={() => void upload(retryOnly.current)}>Resume</button>
+            <button className={controls} disabled={running || !paused || !online || (!selected.length && !retryable)} onClick={() => void upload(retryOnly.current)}>Resume</button>
             <button className={controls} disabled={!running} onClick={() => { autoResume.current = false; stopped.current = true; controller.current?.abort(); setPaused(true); }}>Cancel</button>
-            <button className={controls} disabled={running || Boolean(scanning) || !online || !retryable} onClick={() => {
-              const ids = new Set(current.current.filter((row) => row.status === 'Error' && row.file).map((row) => row.id));
-              update((items) => items.map((row) => ids.has(row.id) ? { ...row, status: 'Ready', selected: true } : row));
-              void upload(ids);
-            }}>Retry Failed</button>
           </div>
+        </section>}
+        {failures.length > 0 && <section aria-labelledby="failed-import-heading" className="min-w-0 space-y-3 rounded-2xl border border-emerald-500/25 bg-bg-primary p-3 sm:p-4">
+          <h2 id="failed-import-heading" className="font-semibold">Failed Songs ({failures.length})</h2>
+          {!running && !paused && !progress.queued && <p role="status" className="text-sm text-emerald-100">
+            {progress.saved || progress.failed
+              ? 'Import completed with errors: ' + progress.saved + ' saved, ' + failures.length + ' failed.'
+              : 'No songs were uploaded. Check the audio validation errors below.'}
+          </p>}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={controls} onClick={() => {
+              const names = failures.map((row) => row.title || importOriginalFilename(row.path)).join('\n');
+              void navigator.clipboard?.writeText(names).then(
+                () => setFailureNotice('Copied failed song names.'),
+                () => setFailureNotice('Clipboard access failed. Download the CSV instead.'),
+              );
+              if (!navigator.clipboard) setFailureNotice('Clipboard unavailable. Download the CSV instead.');
+            }}>Copy Failed Song Names</button>
+            <button type="button" className={controls} onClick={() => {
+              const url = URL.createObjectURL(new Blob(['\uFEFF', failedImportCsv(failures)], { type: 'text/csv;charset=utf-8' }));
+              const link = document.createElement('a');
+              link.href = url;
+              link.download = 'sadify-failed-songs.csv';
+              link.click();
+              window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+            }}>Download Failed Songs Report as CSV</button>
+            <button type="button" className={controls} disabled={!canRetry || !retryable} onClick={() => void upload(new Set(failedRetryIds(current.current)))}>
+              Retry All Failed
+            </button>
+          </div>
+          {failureNotice && <p role="status" className="text-sm text-text-muted">{failureNotice}</p>}
+          <ul className="max-h-[45dvh] space-y-2 overflow-y-auto">
+            {failures.map((row) => {
+              const failure = describeImportFailure(row);
+              return <li key={row.id} className="min-w-0 space-y-2 rounded-xl border border-white/10 p-3 [overflow-wrap:anywhere]">
+                <h3 className="text-sm font-semibold">{row.title || importOriginalFilename(row.path)}</h3>
+                <p className="text-xs text-text-muted">{importOriginalFilename(row.path)} · {row.artist || 'Unknown artist'} · {transferSize(row.size)}</p>
+                <p className="text-sm text-emerald-100">{failure.stage}</p>
+                <p className="text-sm text-text-muted">{failure.reason}</p>
+                {!row.file && row.status === 'Error' && <p className="text-xs text-text-muted">Reselect the original file or folder to enable retry.</p>}
+                {row.status === 'Invalid File' && <p className="text-xs text-text-muted">Select a valid audio file to import this song.</p>}
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className={controls} disabled={!canRetry || !failedRetryIds([row]).length}
+                    onClick={() => void upload(new Set(failedRetryIds([row])))}>Retry</button>
+                  <button type="button" className={controls} disabled={running || Boolean(scanning)} onClick={() => {
+                    update((items) => items.filter((item) => item.id !== row.id));
+                    if (row.artworkOverride) void saveImportCovers(queueKey, [row.id]).catch(() => undefined);
+                    setFailureNotice('');
+                  }}>Remove Failed Song from Queue</button>
+                </div>
+              </li>;
+            })}
+          </ul>
         </section>}
       </>}
       {isSupabaseConfigured && <button className={controls} disabled={running || cleanupBusy || !online} onClick={() => void cleanup()}>Clean abandoned uploads</button>}

@@ -76,7 +76,7 @@ function resolveAudioContentType(file: File): string {
 
 const R2_UPLOAD_TIMEOUT_MS = 14 * 60 * 1000;
 
-export type UploadStage = 'Preparing' | 'Uploading artwork' | 'Uploading audio' | 'Saving metadata';
+export type UploadStage = 'Preparing' | 'Reserving upload' | 'Uploading artwork' | 'Uploading audio' | 'Saving metadata';
 export type UploadProgress = { stage: UploadStage; uploadedBytes: number; totalBytes: number; sentBytes: number };
 
 function uploadFileWithXhrProgress(
@@ -95,8 +95,8 @@ function uploadFileWithXhrProgress(
     if (signal?.aborted) { reject(abortError()); return; }
     xhr.onloadend = () => signal?.removeEventListener('abort', cancel);
     xhr.onabort = () => reject(abortError());
-    xhr.ontimeout = () => reject(new Error('Network timeout while uploading ' + label));
-    xhr.onerror = () => reject(new Error('Network error while uploading ' + label));
+    xhr.ontimeout = () => reject(new ImportUploadError('Network timeout while uploading ' + label, 'TRANSPORT_TIMEOUT'));
+    xhr.onerror = () => reject(new ImportUploadError('Browser received no HTTP response while uploading ' + label, 'TRANSPORT_ERROR'));
     xhr.upload.onprogress = ({ loaded }) => {
       const next = Math.min(file.size, loaded);
       if (next > reported) {
@@ -113,7 +113,11 @@ function uploadFileWithXhrProgress(
         onBytes(file.size, 0);
         resolve();
       } else {
-        reject(new Error('R2 ' + label + ' upload failed with HTTP ' + xhr.status));
+        const body = (xhr.responseText ?? '').slice(0, 4096);
+        const code = body.match(/<Code>([A-Za-z][A-Za-z0-9_.-]{0,70})<\/Code>/)?.[1];
+        const message = body.match(/<Message>([^<]{1,500})<\/Message>/)?.[1];
+        reject(new ImportUploadError('R2 ' + label + ' upload failed with HTTP ' + xhr.status +
+          (code ? ' (' + code + ')' : '') + (message ? '. ' + message : ''), code, xhr.status));
       }
     };
     xhr.open('PUT', presignedUrl, true);
@@ -193,6 +197,7 @@ export async function uploadTrackToR2(
   }
 
   // 1. Request presigned PUT URLs from get-upload-url Edge Function
+  report('Reserving upload', 0);
   const { data: urlData, error: urlError } = await supabase.functions.invoke('get-upload-url', {
     body: {
       attemptId: stagedItem.id,
@@ -223,8 +228,8 @@ export async function uploadTrackToR2(
     signal?.throwIfAborted();
     const coverBytes = compressedCover?.size ?? 0;
     if (compressedCover) {
-      if (!parsedUrls.coverUploadUrl || !parsedUrls.coverKey) throw new Error('Could not reserve artwork upload.');
       report('Uploading artwork', 0);
+      if (!parsedUrls.coverUploadUrl || !parsedUrls.coverKey) throw new Error('Reservation response did not include an artwork upload URL.');
       await uploadFileWithXhrProgress(parsedUrls.coverUploadUrl, compressedCover, 'image/jpeg', 'artwork',
         (loaded, sent) => report('Uploading artwork', loaded, sent), signal);
     }
@@ -266,7 +271,7 @@ export async function uploadTrackToR2(
       .single();
 
     if (insertError || !insertedRow) {
-      throw new ImportUploadError(insertError?.message || 'Failed to save song metadata', insertError?.code === '23505' ? 'DUPLICATE' : undefined, ['40P01', '40001'].includes(insertError?.code ?? '') || !insertError?.code ? 503 : 400);
+      throw new ImportUploadError(insertError?.message || 'Failed to save song metadata', insertError?.code, ['40P01', '40001'].includes(insertError?.code ?? '') || !insertError?.code ? 503 : 400);
     }
 
     return { song: insertedRow as Song };
@@ -277,9 +282,9 @@ export async function uploadTrackToR2(
       try {
         const { data, error } = await supabase.from('songs').select('*').eq('audio_r2_key', parsedUrls.audioKey).maybeSingle();
         if (data) return { song: data as Song };
-        if (error) throw new ImportUploadError('Save status unknown; retry or reselect to reconcile', undefined, 503);
+        if (error) throw new ImportUploadError('Could not confirm whether the catalogue saved this song. Retry to reconcile.', 'SAVE_UNCONFIRMED', 503);
       } catch {
-        throw new ImportUploadError('Save status unknown; retry or reselect to reconcile', undefined, 503);
+        throw new ImportUploadError('Could not confirm whether the catalogue saved this song. Retry to reconcile.', 'SAVE_UNCONFIRMED', 503);
       }
     }
     await cleanupOrphanedR2Keys(uploadedKeys);

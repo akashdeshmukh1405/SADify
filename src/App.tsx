@@ -1,3 +1,4 @@
+import { AppUpdateProvider } from './components/updates/AppUpdateProvider';
 import { Capacitor } from '@capacitor/core';
 import { Bell, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -178,7 +179,7 @@ export function App() {
               <SoundStudioProvider>
                 <PlaylistModalProvider>
                   <ErrorBoundary title="SADify encountered an unexpected error">
-                    <AppRouter />
+                    <AppUpdateProvider><AppRouter /></AppUpdateProvider>
                   </ErrorBoundary>
                 </PlaylistModalProvider>
               </SoundStudioProvider>

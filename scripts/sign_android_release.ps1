@@ -14,18 +14,15 @@ if ($SigningDirectory.Equals($root, [StringComparison]::OrdinalIgnoreCase) -or $
     throw 'Choose a signing directory outside the project.'
 }
 
-$sdk = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Android/Sdk'
-$tools = Get-ChildItem -LiteralPath (Join-Path $sdk 'build-tools') -Directory |
-    Where-Object { (Test-Path (Join-Path $_.FullName 'apksigner.bat')) -and (Test-Path (Join-Path $_.FullName 'zipalign.exe')) } |
-    Sort-Object { [version]($_.Name -replace '-.*$','') } -Descending | Select-Object -First 1
-if (!$tools) { throw 'Android build-tools with apksigner and zipalign are required.' }
+. (Join-Path $PSScriptRoot 'Resolve-SadifyAndroidSdk.ps1')
+$tools = Get-SadifyAndroidBuildTools -Required @('apksigner.bat','zipalign.exe')
 if (!$env:JAVA_HOME -or !(Test-Path (Join-Path $env:JAVA_HOME 'bin/keytool.exe'))) {
     $env:JAVA_HOME = 'C:/Program Files/Java/jdk-21'
 }
 $keytool = Join-Path $env:JAVA_HOME 'bin/keytool.exe'
 if (!(Test-Path -LiteralPath $keytool)) { throw 'Set JAVA_HOME to the installed JDK.' }
-$apksigner = Join-Path $tools.FullName 'apksigner.bat'
-$zipalign = Join-Path $tools.FullName 'zipalign.exe'
+$apksigner = Join-Path $tools 'apksigner.bat'
+$zipalign = Join-Path $tools 'zipalign.exe'
 
 New-Item -ItemType Directory -Path $SigningDirectory -Force | Out-Null
 $key = Join-Path $SigningDirectory 'sadify-release.p12'

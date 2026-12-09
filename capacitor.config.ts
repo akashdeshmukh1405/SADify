@@ -14,6 +14,11 @@ const config: CapacitorConfig = {
     allowMixedContent: false,
   },
   plugins: {
+    SystemBars: {
+      // MainActivity fits the WebView to Android's bars, cutouts and keyboard.
+      insetsHandling: 'disable',
+      style: 'DARK',
+    },
     SplashScreen: {
       backgroundColor: '#0B0D12',
       androidSplashResourceName: 'splash',

@@ -1,3 +1,4 @@
+import { CheckForUpdates } from '../components/updates/AppUpdateProvider';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import {
@@ -126,6 +127,8 @@ export function ProfileScreen() {
           <ShieldCheck aria-hidden /> Administration
         </button>
       )}
+
+      <CheckForUpdates />
 
       {/* User Card */}
       <section className="flex items-center gap-4 rounded-3xl border border-white/5 bg-bg-elevated p-4">

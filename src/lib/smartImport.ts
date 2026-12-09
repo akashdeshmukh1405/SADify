@@ -1,3 +1,49 @@
+export type ImportFailure = { stage: string; reason: string };
+
+export function safeImportReason(reason: string): string {
+  return reason
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s<>"']+/gi, '[URL redacted]')
+    .replace(/\b(?:Bearer|Basic)\s+\S+/gi, '[authorization redacted]')
+    .replace(/\b(?:eyJ[\w-]+\.[\w-]+\.[\w-]*|sb_(?:secret|publishable)_[\w-]+|sbp_[\w-]+|(?:AKIA|ASIA)[A-Z0-9]{16})\b/g, '[credential redacted]')
+    .replace(/\b(?:X-Amz-[\w-]+|[\w-]*(?:password|token|secret|api[_-]?key|access[_-]?key(?:[_-]?id)?|service[_-]?role[_-]?key|credential))["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s&,;]+)/gi, '[credential redacted]')
+    .replace(/\s+/g, ' ').trim().slice(0, 500);
+}
+
+export function failedImportRows<T extends { status: string }>(rows: readonly T[]): T[] {
+  return rows.filter((row) => row.status === 'Error' || row.status === 'Invalid File');
+}
+
+export function failedRetryIds(rows: readonly { id: string; status: string; file?: File }[]): string[] {
+  return rows.filter((row) => row.status === 'Error' && row.file).map((row) => row.id);
+}
+
+export function describeImportFailure(row: { failure?: ImportFailure; reason?: string; status: string }): ImportFailure {
+  return {
+    stage: row.failure?.stage ? safeImportReason(row.failure.stage) : row.status === 'Invalid File' ? 'Validating audio' : 'Unknown (older import)',
+    reason: safeImportReason(row.failure?.reason ?? row.reason ?? 'No error response was recorded.'),
+  };
+}
+
+export function importOriginalFilename(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
+}
+
+export function failedImportCsv(rows: readonly {
+  path: string; title: string; artist: string; size: number; status: string; reason?: string; failure?: ImportFailure;
+}[]): string {
+  const cell = (value: string | number) => {
+    const text = String(value);
+    return '"' + (/^\s*[=+\-@]|^[\t\r\n]/.test(text) ? "'" : '') + text.replace(/"/g, '""') + '"';
+  };
+  return [
+    ['Title', 'Original filename', 'Artist', 'File size (bytes)', 'Failed stage', 'Failure reason'],
+    ...failedImportRows(rows).map((row) => {
+      const failure = describeImportFailure(row);
+      return [row.title, importOriginalFilename(row.path), row.artist, row.size, failure.stage, failure.reason];
+    }),
+  ].map((row) => row.map(cell).join(',')).join('\r\n');
+}
+
 export const MAX_IMPORT_FILES = 1000;
 export const IMPORT_CONCURRENCY = 3;
 
@@ -131,19 +177,24 @@ interface SavedImportRow {
   transfer?: unknown;
   selected?: boolean;
   reservationAudioKey?: string;
+  reason?: string;
+  failure?: ImportFailure;
 }
 
-export function serializeImportQueue<T extends SavedImportRow>(queue: { rows: T[] }): string {
+export function serializeImportQueue<T extends SavedImportRow, Q extends { rows: T[] }>(queue: Q): string {
   return JSON.stringify({ ...queue, rows: queue.rows.map(({ file: _file, coverBlob: _cover, coverPreviewUrl: _url, transfer: _transfer, ...row }) =>
-    ({ ...row, coverBlob: null })) });
+    ({ ...row, coverBlob: null, reason: row.reason === undefined ? undefined : safeImportReason(row.reason),
+      failure: row.failure === undefined ? undefined : describeImportFailure(row) })) });
 }
 
-export function restoreImportQueue<T extends SavedImportRow, Q extends { rows: T[] }>(json: string | null): Q | null {
+export function restoreImportQueue<T extends SavedImportRow, Q extends { rows: T[]; playlistPending?: boolean }>(json: string | null): Q | null {
   try {
     const saved = JSON.parse(json ?? 'null') as Q | null;
-    return saved && Array.isArray(saved.rows) && hasUnfinishedImport(saved.rows) ? { ...saved, rows: saved.rows.filter((row) => row.status !== 'Invalid File').map((row) => ({
+    return saved && Array.isArray(saved.rows) && (saved.playlistPending || hasUnfinishedImport(saved.rows) || failedImportRows(saved.rows).length > 0) ? { ...saved, rows: saved.rows.map((row) => ({
       ...row,
       file: undefined,
+      reason: row.reason === undefined ? undefined : safeImportReason(row.reason),
+      failure: row.failure === undefined ? undefined : describeImportFailure(row),
       status: row.status === 'Uploading' ? 'Ready' : row.status,
       transfer: undefined,
     })) } : null;

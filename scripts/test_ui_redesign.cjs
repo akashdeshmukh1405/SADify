@@ -22,6 +22,7 @@ window.__playerState=()=>nativeAudioBridge.getCurrentState();
 const owner='fixture-member';
 window.__user={id:owner,display_name:'Aarohi',role:'user',is_active:true,status:'approved'};
 window.__calls={studio:0,download:0,playlist:0};
+window.__shared={creates:0, failDownload:true, rows:[{id:'fixture-shared',name:'Evening Focus',description:'Curated evening tracks',language:'Marathi',category:'Chill',revision:0,cover_song_id:null,song_ids:['fixture-0','fixture-2']}]};
 window.__uploadTest={ puts:[], inserts:[], catalogue:[], commits:[] };
 window.XMLHttpRequest=class {
  upload={};
@@ -70,6 +71,7 @@ function Fixture(){
    }
    input.files=files.files;input.dispatchEvent(new Event('change',{bubbles:true}));
  };
+ const [downloadErrors,setDownloadErrors]=useState({});
  const download=async song=>{window.__calls.download++;setRecords(old=>[...old,record(song)]);};
  window.__bulk ??= {catalogueCalls:[], cleanupCalls:[], blocked:true};
  const deleteCatalogueSongs=(items,progress)=>runCatalogueDeletion(items,{
@@ -84,10 +86,11 @@ function Fixture(){
  });
  window.__lib={deleteCatalogueSongs,refreshLibrary:async()=>setSongs(previous=>previous.map(song=>({...song,...window.__repair?.[song.id]}))),storageStats:{total_bytes:0,total_songs:44,max_songs:5000,quota_bytes:9800000000},songs,playlists:lists,recentlyPlayedIds:history,favoritesByUser:{[owner]:favorites},loading:false,songRequests:[],
    recordRecentlyPlayed:()=>{},toggleFavoriteForUser:(_,id)=>setFavorites(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id]),
+   addSongsToPlaylistBatch:async(id,ids)=>setLists(old=>old.map(p=>id===p.id?{...p,song_ids:[...new Set([...p.song_ids,...ids])]}:p)),
    addSongToPlaylists:async(ids,id)=>{window.__calls.playlist++;setLists(old=>old.map(p=>ids.includes(p.id)?{...p,song_ids:[...new Set([...p.song_ids,id])]}:p));return {addedPlaylistIds:ids};}};
  window.__downloads={downloads:records,downloadStates:{},loadingDownloads:false,isPersistentStorage:true,totalDownloadedBytes:records.length*frames*2,
-   isDownloaded:id=>records.some(r=>r.song.id===id),getDownloadState:id=>({status:records.some(r=>r.song.id===id)?'downloaded':'idle'}),
-   downloadSong:download,downloadPlaylist:async values=>{for(const s of values)await download(s);}};
+   isDownloaded:id=>records.some(r=>r.song.id===id),getDownloadState:id=>({progressPct:0,status:records.some(r=>r.song.id===id)?'downloaded':downloadErrors[id]?'failed':'idle'}),
+   downloadSong:download,downloadPlaylist:async values=>{for(const s of values){if(records.some(r=>r.song.id===s.id))continue;if(window.__shared.failDownload){window.__shared.failDownload=false;setDownloadErrors(old=>({...old,[s.id]:true}));}else await download(s);}}};
  return React.createElement(NavigationProvider,{initialScreen:'HomeDashboard'},React.createElement(PlayerProvider,null,React.createElement(PlaylistModalProvider,null,React.createElement(Routes))));
 }
 createRoot(document.querySelector('#fixture')).render(React.createElement(Fixture));
@@ -110,7 +113,7 @@ const stub = {
   SystemDiagnosticsModal: 'export const SystemDiagnosticsModal=()=>null;',
   organizeLibrary: 'export const readCatalogueAudioTags=async()=>({language:"hin",mood:"Romantic"});export const applySongOrganization=async(song,updates)=>{(window.__repair??={})[song.id]=updates;return true;};',
   offlineStorage: "export const peekOfflineCoverUrl=(owner,id)=>window.__downloads.downloads.find(r=>r.userId===owner&&r.song.id===id)?.song.cover_url??null;export const resolveOfflineMediaUrls=async(owner,id)=>({audioUrl:window.__downloads.downloads.find(r=>r.userId===owner&&r.song.id===id)?.song.stream_url??null,coverUrl:peekOfflineCoverUrl(owner,id)});",
-  supabase: "const q={select:()=>q,gt:()=>q,order:()=>q,limit:()=>q,range:()=>q,in:async(_key,hashes)=>({data:window.__uploadTest.catalogue.filter(song=>hashes.includes(song.file_hash))}),\nabortSignal:async()=>({error:null,data:[{song_id:'fixture-2',play_count:8}]}),\ninsert:row=>({select:()=>({single:()=>new Promise(resolve=>{\nconst index=window.__uploadTest.inserts.push(row);window.__uploadTest.commit=()=>{const song={...row,id:'fixture-upload-'+index,created_at:new Date().toISOString()};window.__uploadTest.catalogue.push(song);resolve({data:song});};window.__uploadTest.commits.push(window.__uploadTest.commit);\n})})})};\nexport const isSupabaseConfigured=true;\nexport const supabase={functions:{invoke:async(name,{body}={})=>({data:name!=='get-upload-url'?{}:body.action==='get_import_capacity'?\n{total_songs:44,total_bytes:0,pending_songs:0,pending_bytes:0,max_songs:5000,max_bytes:9800000000,resumable_attempts:[]}:\n{audioUploadUrl:'https://fixture.invalid/upload',audioKey:'audio/fixture-upload',coverKey:null,coverUploadUrl:null}})},from:()=>q};",
+  supabase: "const q={select:()=>q,gt:()=>q,order:()=>q,limit:()=>q,range:()=>q,in:async(_key,hashes)=>({data:window.__uploadTest.catalogue.filter(song=>hashes.includes(song.file_hash))}),\nabortSignal:async()=>({error:null,data:[{song_id:'fixture-2',play_count:8}]}),\ninsert:row=>({select:()=>({single:()=>new Promise(resolve=>{\nconst index=window.__uploadTest.inserts.push(row);window.__uploadTest.commit=()=>{const song={...row,id:'fixture-upload-'+index,created_at:new Date().toISOString()};window.__uploadTest.catalogue.push(song);resolve({data:song});};window.__uploadTest.commits.push(window.__uploadTest.commit);\n})})})};\nexport const isSupabaseConfigured=true;\nexport const supabase={rpc:(name,args)=>name==='sadify_list_shared_playlists'?{range:async()=>({data:window.__shared.rows.map(x=>({...x,song_ids:[...x.song_ids]}))})}:Promise.resolve((()=>{const row=window.__shared.rows.find(x=>x.id===args.p_playlist);if(!row)return{error:{message:'Unknown fixture playlist'}};row.song_ids=[...new Set(args.p_revision==null?[...row.song_ids,...args.p_songs]:args.p_songs)];return {error:null};})()),functions:{invoke:async(name,{body}={})=>({data:name==='app-releases'?{releases:[],versions:[]}:name!=='get-upload-url'?{}:body.action==='get_import_capacity'?\n{total_songs:44,total_bytes:0,pending_songs:0,pending_bytes:0,max_songs:5000,max_bytes:9800000000,resumable_attempts:[]}:\n{audioUploadUrl:'https://fixture.invalid/upload',audioKey:'audio/fixture-upload',coverKey:null,coverUploadUrl:null}})},from:(table)=>table==='shared_playlists'?{upsert:async row=>{if(!window.__shared.rows.some(item=>item.id===row.id)){window.__shared.creates++;window.__shared.rows.push({...row,revision:0,song_ids:[]});}return {error:null};},update:values=>({eq:async(key,id)=>{Object.assign(window.__shared.rows.find(row=>row.id===id),values);return {error:null};}}),delete:()=>({eq:async(key,id)=>{window.__shared.rows=window.__shared.rows.filter(row=>row.id!==id);return {error:null};}})}:q};",
 };
 let server,browser,profile,socket;
 async function until(check,label){
@@ -200,6 +203,31 @@ async function until(check,label){
  await click('Open Now Playing',dock);await click('Toggle up next queue',now);await click('Minimize player',now);
  const tabs='[aria-label="Primary navigation"]';
  assert.deepEqual(await evaluate('[...document.querySelectorAll('+JSON.stringify(tabs+' button')+')].map(b=>b.textContent.trim())'),['Home','Search','Library','Downloads']);
+ const mobileChrome = await evaluate(`(() => {
+   const root = document.documentElement;
+   root.style.setProperty('--safe-area-bottom', '34px');
+   root.style.setProperty('--safe-area-left', '12px');
+   try {
+     const nav = document.querySelector('[aria-label="Primary navigation"]');
+     const dock = document.querySelector('[aria-label="Music player"]');
+     const main = document.querySelector('main');
+     const navBounds = nav.getBoundingClientRect();
+     const dockBounds = dock.getBoundingClientRect();
+     const dockMargin = parseFloat(getComputedStyle(dock).marginBottom);
+     const tabsClear = [...nav.querySelectorAll('button')].every((button) => {
+       const bounds = button.getBoundingClientRect();
+       return bounds.bottom <= innerHeight - 34 && bounds.left >= 12;
+     });
+     return tabsClear && navBounds.bottom === innerHeight &&
+       Math.abs(dockBounds.bottom + dockMargin - navBounds.top) < 1 &&
+       main.getBoundingClientRect().bottom <= dockBounds.top;
+   } finally {
+     root.style.removeProperty('--safe-area-bottom');
+     root.style.removeProperty('--safe-area-left');
+   }
+ })()`);
+ assert(mobileChrome, 'browser safe area keeps tabs, mini-player, and scrollable content in separate regions');
+ console.log('PASS: browser safe-area inset, mini-player spacing, and unobscured page content.');
  await click('Library',tabs);await click('Grid view');await until(()=>evaluate('Boolean(document.querySelector("main article.cover-card"))'),'grid');
  await click('Download First Rain for offline playback','main');await until(()=>evaluate('window.__calls.download===1'),'download action');
  await click('List view');await click('Downloads',tabs);await until(()=>has('Play Offline'),'downloads route');
@@ -301,6 +329,111 @@ async function until(check,label){
  assert(!await visible('Upload All'),'completed snapshot is not shown after refresh');
  console.log('PASS: no stale progress on refresh, all duplicates, consecutive batches, mixed new and duplicate uploads, and interrupted recovery using mocked services.');
  console.log('PASS: one upload UI, automatic defaults and overrides, byte-event progress, save gating, metadata and sticky panel at 320px using mocked services.');
+ await evaluate('window.__uploadFixture([10,11]);');
+ await until(()=>has('2 selected · 2 queued'),'failure-report test files');
+ assert.equal(await evaluate('window.__shared.creates'),0);
+ const chooseDestination = (value) => evaluate('(()=>{const select=document.querySelector("[aria-label=\\"Playlist destination\\"]");select.closest("details").open=true;select.value='+JSON.stringify(value)+';select.dispatchEvent(new Event("change",{bubbles:true}));})()');
+ await chooseDestination('shared-new');
+ await evaluate('(()=>{const input=document.querySelector("[aria-label=\\"Playlist name\\"]");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,"Hindi Workout");input.dispatchEvent(new Event("input",{bubbles:true}));})()');
+ await batchChoice(0,'Hindi');
+ await batchChoice(1,'Motivational');
+ await click('Upload All','main');
+ await until(()=>evaluate('window.__uploadTest.puts.length===2'),'partial batch transfers');
+ await evaluate('(()=>{const [good,bad]=window.__uploadTest.puts;good.status=200;good.onload();good.onloadend();bad.status=403;bad.responseText="<Error><Code>SignatureDoesNotMatch</Code><Message>Signature rejected https://test.invalid/?X-Amz-Signature=FIXTURE_SECRET</Message></Error>";bad.onload();bad.onloadend();})()');
+ await until(()=>evaluate('window.__uploadTest.commits.length===1'),'successful row awaiting save');
+ await evaluate('window.__uploadTest.commit()');
+ await until(()=>has('Import completed with errors: 1 saved, 1 failed.'),'partial result');
+ assert(await has('Failed Songs (1)'));
+ assert(await has('Fixture audio 11.wav'));
+ assert(await has('SignatureDoesNotMatch'));
+ assert(await has('Uploading audio'));
+ assert(!await has('FIXTURE_SECRET'));
+ assert(await visible('Download Failed Songs Report as CSV'));
+ assert(await visible('Copy Failed Song Names'));
+ await evaluate('window.__open("HomeDashboard")');
+ await until(()=>has('Recently Added'),'leave importer');
+ await evaluate('window.__open("UploadSongsScreen")');
+ await until(()=>has('Import completed with errors: 1 saved, 1 failed.'),'failure report restored');
+ assert(await has('Reselect the original file or folder to enable retry.'));
+ await evaluate('window.__uploadFixture([10,11]);');
+ await until(()=>has('Remaining queue items were matched by SHA-256.'),'reattach failed source');
+ assert(await has('SignatureDoesNotMatch'));
+ await click('Retry All Failed','main');
+ await until(()=>evaluate('window.__uploadTest.puts.length===3'),'only failed song retried');
+ await evaluate('(()=>{const put=window.__uploadTest.puts.at(-1);put.status=200;put.onload();put.onloadend();})()');
+ await until(()=>evaluate('window.__uploadTest.commits.length===2'),'retry saves only the failed song');
+ await evaluate('window.__uploadTest.commit()');
+ await until(async()=>await progress()===100,'retry successfully saves remaining song');
+ assert(!await has('Failed Songs (1)'));
+ assert(await has('2 newly saved'));
+ console.log('PASS: browser 320px partial batch report, signed URL redaction, restored failure and retry-all without re-uploading the saved song.');
+ await until(()=>evaluate('window.__shared.rows.find(row=>row.name==="Hindi Workout")?.song_ids.length===2'),'retry attached both saved songs to the same shared playlist');
+ assert.equal(await evaluate('window.__shared.creates'),1);
+ await evaluate('window.__uploadFixture([10]);');
+ await until(()=>has('All songs already exist. No new songs uploaded.'),'shared import confirmed duplicate');
+ await chooseDestination('shared:fixture-shared');
+ await evaluate('document.querySelector("[aria-label=\\"Playlist destination\\"]").closest("fieldset").querySelector("input[type=checkbox]").click(); [...document.querySelectorAll("main input[type=checkbox]")].find(input=>input.getAttribute("aria-label")?.startsWith("Select Fixture audio 10")).click();');
+ await click('Add saved or selected existing songs to playlist','main');
+ await until(()=>evaluate('window.__shared.rows[0].song_ids.includes("fixture-upload-1")'),'insert existing catalogue ID into shared playlist');
+ assert.equal(await evaluate('window.__uploadTest.puts.length'),3);
+ await evaluate('window.__user.role="user";window.__open("PlaylistsScreen")');
+ await click('SADify Playlists','main');
+ await until(()=>has('Evening Focus'),'member shared playlist list');
+ assert(!await visible('Create shared playlist'));
+ const previewCapture = async (file) => {
+   if (process.env.SADIFY_CAPTURE_TEST_UI !== '1') return;
+   const shot = await call('Page.captureScreenshot',{format:'png'});
+   fs.writeFileSync(path.join(cache,file),Buffer.from(shot.data,'base64'));
+ };
+ await previewCapture('sadify-shared-mobile.png');
+ await viewport(1440,900);
+ await evaluate('[...document.querySelectorAll("main button")].find(button=>button.textContent.includes("Evening Focus")).click()');
+ await until(()=>has('Back to SADify Playlists'),'shared detail');
+ await previewCapture('sadify-shared-detail.png');
+ const setSelector = (selector, value) => evaluate('(()=>{const node=document.querySelector('+JSON.stringify(selector)+');node.value='+JSON.stringify(value)+';node.dispatchEvent(new Event("change",{bubbles:true}));})()');
+ await setSelector('[aria-label="Personal playlist destination"]','fixture-list');
+ await evaluate('[...document.querySelectorAll("main summary")].find(node=>node.textContent==="Add all songs to a personal playlist").click()');
+ await click('Add All','main');
+ await until(()=>has('Tracks added to your personal playlist.'),'bulk copy to personal playlist');
+ assert(await evaluate('window.__lib.playlists[0].song_ids.includes("fixture-0")'));
+ await evaluate('window.confirm=()=>true; [...document.querySelectorAll("main button")].find(button=>button.textContent.startsWith("Download All")).click();');
+ await until(()=>has('0/1 completed · 1 failed'),'batch download skips saved track and reports failure');
+ await click('Retry incomplete downloads','main');
+ await until(()=>has('1/1 completed'),'retry completes only the failed track');
+ await evaluate('window.__open("SearchScreen");');
+ await click('Playlists','main');
+ await until(()=>has('Evening Focus'),'shared global Search');
+ assert(await evaluate('Boolean([...document.querySelectorAll("section")].some(node=>node.getAttribute("aria-label")==="Matching personal playlists"))'));
+ await evaluate('(()=>{const input=document.querySelector("[aria-label=\\"Search playlists\\"]");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,"marathi chill");input.dispatchEvent(new Event("input",{bubbles:true}));})()');
+ await until(async()=>await has('Evening Focus')&&!await has('Hindi Workout'),'global playlist query and classification matching');
+ console.log('PASS: shared import creates one playlist, attaches only saved tracks, attaches retry and existing duplicates, member browsing, personal copy, mocked download skip and global search.');
+ await evaluate('window.__user.role="admin";window.__open("ProfileScreen");');
+ await until(()=>has('Shared playlist management'),'admin-only management disclosure');
+ await evaluate('[...document.querySelectorAll("main summary")].find(node=>node.textContent==="Shared playlist management").click()');
+ await click('Create shared playlist','[aria-label="Manage shared playlists"]');
+ const textValue = (selector, value) => evaluate('(()=>{const input=document.querySelector('+JSON.stringify(selector)+');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,'+JSON.stringify(value)+');input.dispatchEvent(new Event("input",{bubbles:true}));})()');
+ await textValue('[aria-label="Manage shared playlists"] fieldset input[maxlength="120"]','Local Admin Mix');
+ await evaluate('[...document.querySelectorAll("[aria-label=\\"Manage shared playlists\\"] summary")].find(node=>node.textContent==="Add from catalogue").click();');
+ await evaluate('(()=>{const picker=[...document.querySelectorAll("[aria-label=\\"Manage shared playlists\\"] details")].find(node=>node.querySelector("summary").textContent==="Add from catalogue");[...picker.querySelectorAll("input[type=checkbox]")].slice(0,2).forEach(node=>node.click());})()');
+ await click('Add selected tracks','[aria-label="Manage shared playlists"]');
+ await click('Save shared playlist','[aria-label="Manage shared playlists"]');
+ await until(()=>evaluate('window.__shared.rows.find(row=>row.name==="Local Admin Mix")?.song_ids.length===2'),'existing catalogue tracks added by admin');
+ await previewCapture('sadify-shared-admin.png');
+ await evaluate('(()=>{const heading=[...document.querySelectorAll("main summary")].find(node=>node.textContent==="App Updates");heading.click();heading.scrollIntoView({block:"start"});})()');
+ await until(()=>has('Upload a release draft')&&has('Last reported Android versions'),'App Updates admin management layout');
+ await previewCapture('sadify-app-updates-admin.png');
+ await evaluate('[...document.querySelectorAll("[aria-label=\\"Manage shared playlists\\"] button")].find(button=>button.textContent.includes("Local Admin Mix")).click()');
+ await textValue('[aria-label="Manage shared playlists"] fieldset input[maxlength="120"]','Renamed Admin Mix');
+ await evaluate('[...document.querySelectorAll("[aria-label=\\"Manage shared playlists\\"] summary")].find(node=>node.textContent.startsWith("Manage tracks")).click()');
+ await click('Move down Malhar Sessions','[aria-label="Manage shared playlists"]');
+ await click('Save shared playlist','[aria-label="Manage shared playlists"]');
+ await until(()=>evaluate('window.__shared.rows.find(row=>row.name==="Renamed Admin Mix")?.song_ids[0]==="fixture-1"'),'admin reorder and rename');
+ await evaluate('[...document.querySelectorAll("[aria-label=\\"Manage shared playlists\\"] button")].find(button=>button.textContent.includes("Renamed Admin Mix")).click()');
+ await click('Delete shared playlist','[aria-label="Manage shared playlists"]');
+ await until(()=>evaluate('!window.__shared.rows.some(row=>row.name==="Renamed Admin Mix")'),'admin deletion confirmation and list refresh');
+ assert.equal(await evaluate('window.__lib.songs.length'),44);
+ assert.equal(await evaluate('window.__bulk.cleanupCalls.length'),0);
+ console.log('PASS: browser admin playlist create, existing catalogue selection, rename, reorder and deletion without catalogue cleanup.');
  await evaluate('window.__replaceSongs(rows=>rows.map((s,i)=>i<2?{...s,language:i===0?"":"hi",import_metadata:i===0?undefined:{mood:"Romantic"}}:s));window.__user.role="user";window.__open("AdminDashboard");');
  await until(async()=>!await has('Auto Organize Library')&&!await has('Song preview'),'member cannot open repair');
  await evaluate('window.__user.role="admin";window.__open("HomeDashboard");window.__open("AdminDashboard");');
