@@ -60,7 +60,7 @@ Deno.serve(async (req: Request) => {
     const r2 = createR2Client();
     const bucket = getR2BucketName();
 
-    async function remove(input: string[] | null, observed = false) {
+    async function remove(input: string[] | null, observed = false): Promise<number> {
       const { data, error } = await db.rpc('claim_sadify_r2_deletions', {
         p_keys: input,
         p_observed: observed,
@@ -80,6 +80,7 @@ Deno.serve(async (req: Request) => {
           deleted.add(key);
         }
       }
+      return claimed.length;
     }
 
     if (!sweep) {
@@ -88,7 +89,9 @@ Deno.serve(async (req: Request) => {
     }
 
     // Retried claims and expired reservations can have no object in a bucket listing.
-    await remove(null);
+    for (let pass = 0; pass < 10; pass++) {
+      if ((await remove(null)) < 500) break;
+    }
     const minAgeMs = Math.max(15, Number(payload.minAgeMinutes ?? 30) || 30) * 60 * 1000;
     const cutoffMs = Date.now() - minAgeMs;
     let continuationToken: string | undefined;

@@ -54,15 +54,20 @@ Deno.serve(async (req: Request) => {
   try {
     // Use the caller's RLS policies for both catalogue and private playlist covers.
     const caller = auth.ctx.callerClient;
-    const [audio, songCovers, playlistCovers] = await Promise.all([
+    const [audio, songCovers, playlistCovers, sharedCovers] = await Promise.all([
       audioKey ? caller.from('songs').select('audio_r2_key').eq('audio_r2_key', audioKey).maybeSingle() : null,
       coverKeys.length ? caller.from('songs').select('cover_r2_key').in('cover_r2_key', coverKeys) : null,
       coverKeys.length ? caller.from('playlists').select('cover_r2_key').in('cover_r2_key', coverKeys) : null,
+      coverKeys.length ? caller.from('shared_playlists').select('cover_r2_key').in('cover_r2_key', coverKeys) : null,
     ]);
-    if (audio?.error || songCovers?.error || playlistCovers?.error) {
+    if (audio?.error || songCovers?.error || playlistCovers?.error || sharedCovers?.error) {
       return jsonResponse({ error: 'Media authorization lookup failed' }, 503);
     }
-    const allowedCovers = new Set([...(songCovers?.data ?? []), ...(playlistCovers?.data ?? []).filter((row) => row.cover_r2_key?.startsWith('covers/'))].map((row) => row.cover_r2_key));
+    const allowedCovers = new Set([
+      ...(songCovers?.data ?? []),
+      ...(playlistCovers?.data ?? []).filter((row) => row.cover_r2_key?.startsWith('covers/')),
+      ...(sharedCovers?.data ?? []).filter((row) => row.cover_r2_key?.startsWith('covers/')),
+    ].map((row) => row.cover_r2_key));
     if ((audioKey && !audio?.data) || (!batch && coverKey && !allowedCovers.has(coverKey))) {
       return jsonResponse({ error: 'Media not found' }, 404);
     }

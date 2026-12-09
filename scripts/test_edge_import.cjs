@@ -17,6 +17,8 @@ let limiter = 'allow';
 let proofId = 'forced';
 let stats = { total_songs: 0, total_bytes: 0 };
 let duplicateReservation = false;
+let pendingReserved = false;
+let pendingOwnedByCaller = true;
 let reservationError = false;
 let refError = false;
 let profileError = false;
@@ -69,8 +71,10 @@ function client(_url, key, options) {
         return ok(null);
       }
       if (name === 'get_sadify_import_capacity') return ok([stats]);
+      if (name === 'get_sadify_pending_hash_status') return ok([{ can_recover_own: pendingOwnedByCaller, expires_at: '2099-01-01T00:00:00Z' }]);
       if (name === 'reserve_sadify_import') {
         if (duplicateReservation) return {error:{code:'23505'}};
+        if (pendingReserved && !args.p_replace_own_pending) return {error:{code:'55P03'}};
         if (reservationError) return {error:{code:'mock'}};
         if (stats.total_songs >= 5000 || stats.total_bytes + args.p_audio_bytes + args.p_cover_bytes > 9800000000) return {error:{code:'23514'}};
         return ok([{audio_key:args.p_audio,cover_key:args.p_cover,expires_at:new Date(Date.now()+1200000).toISOString()}]);
@@ -106,6 +110,7 @@ function client(_url, key, options) {
         if (!server && table === 'songs' && typeof filters.audio_r2_key === 'string') return refError ? { error: true } : ok(filters.audio_r2_key === 'audio/known' ? {} : null);
         if (!server && table === 'songs') return ok(filters.cover_r2_key.includes('covers/song') ? [{ cover_r2_key: 'covers/song' }] : []);
         if (!server && table === 'playlists') return ok(jwt === 'member' && filters.cover_r2_key.includes('covers/mine') ? [{ cover_r2_key: 'covers/mine' }] : []);
+        if (!server && table === 'shared_playlists') return ok(filters.cover_r2_key.includes('covers/shared') ? [{ cover_r2_key: 'covers/shared' }] : []);
         if (server && table === 'songs' && filters.offset === 0) return ok(Array.from({ length: 500 }, (_, i) => ({ audio_r2_key: 'audio/mock-' + i })));
         if (server && table === 'songs' && filters.offset === 500) return ok([{ audio_r2_key: 'audio/page-two' }]);
         if (server && table === 'r2_upload_reservations' && forcedReservation) return ok([{ audio_r2_key: 'audio/reserved', reserved_audio_bytes: 200, reserved_cover_bytes: 1 }]);
@@ -223,14 +228,18 @@ async function status(fn, body, token, expected) {
   refError = true;
   await status(stream,{audioKey:'audio/known'},'member',503);
   refError = false;
-  const cover = await (await status(stream,{coverKeys:['covers/song','covers/mine','covers/other']},'member',200)).json();
-  assert.deepEqual(Object.keys(cover.coverUrls).sort(),['covers/mine','covers/song']);
+  const cover = await (await status(stream,{coverKeys:['covers/song','covers/mine','covers/shared','covers/other']},'member',200)).json();
+  assert.deepEqual(Object.keys(cover.coverUrls).sort(),['covers/mine','covers/shared','covers/song']);
   assert(actions.some(x => x[0]==='signed' && x[1].Key==='covers/mine' && x[2].expiresIn===21600));
   stats = { total_songs:5000,total_bytes:0 };
   await status(upload,up,'admin',409);
   stats = { total_songs:0,total_bytes:9799999900 };
   await status(upload,up,'admin',409);
+  await status(upload,{action:'get_shared_cover_upload_url',coverSizeBytes:512},'admin',409);
   stats = { total_songs:0,total_bytes:0 };
+  await status(upload,{action:'get_shared_cover_upload_url',coverSizeBytes:512},'member',403);
+  const sharedCoverRes = await (await status(upload,{action:'get_shared_cover_upload_url',coverSizeBytes:512},'admin',200)).json();
+  assert.match(sharedCoverRes.coverKey, /^covers\/[0-9a-f-]{36}\.jpg$/);
   reservationError = true;
   await status(upload,up,'admin',503);
   reservationError = false;
@@ -238,6 +247,12 @@ async function status(fn, body, token, expected) {
   duplicateReservation = true;
   await status(upload,up,'admin',409);
   duplicateReservation = false;
+  pendingReserved = true;
+  const reservedBody = await (await status(upload,up,'admin',409)).json();
+  assert.equal(reservedBody.code,'RESERVED');
+  assert.equal(reservedBody.canRecoverOwn,true);
+  await status(upload,{...up,replaceOwnPending:true},'admin',200);
+  pendingReserved = false;
   await status(upload,{action:'get_import_capacity'},'admin',200);
   assert(actions.some(x => x[0]==='signed' && x[1].ContentLength===512 && x[2].signableHeaders.has('content-length') && x[1].IfNoneMatch === '*' && x[2].expiresIn > 0 && x[2].expiresIn <= 900));
   assert(actions.some(x => x[0]==='signed' && x[1].ContentLength===128 && x[2].signableHeaders.has('content-type')));

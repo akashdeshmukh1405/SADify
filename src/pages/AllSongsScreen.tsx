@@ -1,5 +1,5 @@
-import { getSongLanguage, getSongMood, matchesSongClassification, SONG_MOODS, UPLOAD_LANGUAGES } from '../lib/songClassification';
-import { ArrowUpDown, Check, CheckSquare, Disc3, Download, LayoutGrid, List } from 'lucide-react';
+import { getSongLanguage, getSongMood, matchesSongClassification, SONG_MOODS, songSearchText, UPLOAD_LANGUAGES } from '../lib/songClassification';
+import { ArrowUpDown, Check, CheckSquare, Disc3, Download, LayoutGrid, List, Search, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { LibraryTabs } from '../components/common/LibraryTabs';
 import { TrackGrid } from '../components/common/TrackGrid';
@@ -29,6 +29,7 @@ export function AllSongsScreen() {
   const { isOffline } = useNetworkStatus();
   const [view, setView] = useState<'list' | 'grid'>('list');
   const [sortBy, setSortBy] = useState<SongSortField>('newest');
+  const [textFilter, setTextFilter] = useState('');
   const [plays, setPlays] = useState<Record<string, number>>({});
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -51,17 +52,21 @@ export function AllSongsScreen() {
     return () => controller.abort();
   }, [sortBy, isOffline, songs]);
 
-  const filteredSongs = useMemo(() => songs.filter((song) =>
-    matchesSongClassification(song, selectedLanguageFilter, selectedMoodFilter) &&
-    (!selectedGenreFilter || song.genre?.trim().toLowerCase() === selectedGenreFilter.toLowerCase())
-  ).sort((a, b) => {
-    if (sortBy === 'newest') return b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id);
-    if (sortBy === 'artist') return a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title);
-    if (sortBy === 'language') return getSongLanguage(a).localeCompare(getSongLanguage(b)) || a.title.localeCompare(b.title);
-    if (sortBy === 'mood') return getSongMood(a).localeCompare(getSongMood(b)) || a.title.localeCompare(b.title);
-    if (sortBy === 'mostPlayed') return (plays[b.id] ?? 0) - (plays[a.id] ?? 0) || a.title.localeCompare(b.title);
-    return a.title.localeCompare(b.title);
-  }), [songs, selectedLanguageFilter, selectedMoodFilter, selectedGenreFilter, sortBy, plays]);
+  const filteredSongs = useMemo(() => {
+    const q = textFilter.trim().toLowerCase();
+    return songs.filter((song) =>
+      matchesSongClassification(song, selectedLanguageFilter, selectedMoodFilter) &&
+      (!selectedGenreFilter || song.genre?.trim().toLowerCase() === selectedGenreFilter.toLowerCase()) &&
+      (!q || songSearchText(song).includes(q))
+    ).sort((a, b) => {
+      if (sortBy === 'newest') return b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id);
+      if (sortBy === 'artist') return a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title);
+      if (sortBy === 'language') return getSongLanguage(a).localeCompare(getSongLanguage(b)) || a.title.localeCompare(b.title);
+      if (sortBy === 'mood') return getSongMood(a).localeCompare(getSongMood(b)) || a.title.localeCompare(b.title);
+      if (sortBy === 'mostPlayed') return (plays[b.id] ?? 0) - (plays[a.id] ?? 0) || a.title.localeCompare(b.title);
+      return a.title.localeCompare(b.title);
+    });
+  }, [songs, selectedLanguageFilter, selectedMoodFilter, selectedGenreFilter, textFilter, sortBy, plays]);
 
   return (
     <div className="space-y-4 px-4 pb-6 pt-4 md:px-6 lg:px-8">
@@ -76,6 +81,29 @@ export function AllSongsScreen() {
       </header>
 
       <LibraryTabs />
+
+      {/* Filter by Song Title, Artist or Album */}
+      <div className="flex min-h-[44px] items-center gap-2 rounded-2xl border border-white/10 bg-bg-elevated px-3.5 focus-within:border-accent-primary/60">
+        <Search className="h-4 w-4 shrink-0 text-text-muted" />
+        <input
+          type="text"
+          value={textFilter}
+          onChange={(e) => setTextFilter(e.target.value)}
+          placeholder="Filter by song title, artist, or album..."
+          aria-label="Filter songs by title, artist, or album"
+          className="w-full bg-transparent text-sm text-text-primary placeholder:text-text-muted/60 focus:outline-none"
+        />
+        {textFilter && (
+          <button
+            type="button"
+            onClick={() => setTextFilter('')}
+            aria-label="Clear catalogue filter"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-muted hover:text-text-primary"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
+      </div>
 
       {/* Horizontal Language Filter Chips */}
       <div className="space-y-2">

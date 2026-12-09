@@ -32,11 +32,13 @@ export interface StagedUploadItem {
 export class ImportUploadError extends Error {
   code?: string;
   status?: number;
+  canRecoverOwn?: boolean;
 
-  constructor(message: string, code?: string, status?: number) {
+  constructor(message: string, code?: string, status?: number, canRecoverOwn?: boolean) {
     super(message);
     this.code = code;
     this.status = status;
+    this.canRecoverOwn = canRecoverOwn;
   }
 }
 
@@ -156,7 +158,8 @@ export async function uploadTrackToR2(
   uploaderUserId: string,
   onProgress?: (progress: UploadProgress) => void,
   signal?: AbortSignal,
-  onReserved?: (audioKey: string) => void
+  onReserved?: (audioKey: string) => void,
+  options?: { replaceOwnPending?: boolean }
 ): Promise<StorageServiceUploadResult> {
   const audioContentType = resolveAudioContentType(stagedItem.file);
   signal?.throwIfAborted();
@@ -207,12 +210,18 @@ export async function uploadTrackToR2(
       coverSizeBytes: compressedCover?.size ?? 0,
       fileHash: stagedItem.fileHash,
       hasCover: Boolean(compressedCover),
+      ...(options?.replaceOwnPending ? { replaceOwnPending: true } : {}),
     },
   });
 
   if (urlError) {
     const detail = await urlError.context?.json?.().catch(() => null);
-    throw new ImportUploadError(detail?.error ?? 'Unable to obtain upload URL', detail?.code, urlError.context?.status);
+    throw new ImportUploadError(
+      detail?.error ?? 'Unable to obtain upload URL',
+      detail?.code,
+      urlError.context?.status,
+      Boolean(detail?.canRecoverOwn)
+    );
   }
 
   const parsedUrls = urlData as GetUploadUrlResponse | null;
@@ -293,6 +302,25 @@ export async function uploadTrackToR2(
 }
 
 export const uploadTrackToStorage = uploadTrackToR2;
+
+/**
+ * Compresses and uploads a custom shared playlist cover image to R2 via get-upload-url.
+ */
+export async function uploadSharedPlaylistCover(coverBlob: Blob): Promise<{ coverKey: string; coverSizeBytes: number }> {
+  const compressed = coverBlob.type === 'image/jpeg' ? coverBlob : await compressCoverImage(coverBlob);
+  if (!isSupabaseConfigured) {
+    return { coverKey: 'covers/' + crypto.randomUUID() + '.jpg', coverSizeBytes: compressed.size };
+  }
+  const { data, error } = await supabase.functions.invoke('get-upload-url', {
+    body: { action: 'get_shared_cover_upload_url', coverSizeBytes: compressed.size },
+  });
+  if (error || !data?.coverKey || !data?.coverUploadUrl) {
+    const detail = await error?.context?.json?.().catch(() => null);
+    throw new ImportUploadError(detail?.error ?? 'Unable to prepare shared playlist cover upload.', detail?.code, error?.context?.status);
+  }
+  await uploadFileWithXhrProgress(data.coverUploadUrl as string, compressed, 'image/jpeg', 'artwork', () => undefined);
+  return { coverKey: data.coverKey as string, coverSizeBytes: compressed.size };
+}
 
 /** Requests claim-based cleanup. Protected keys skipped by the function are retained. */
 export async function deleteCatalogueMedia(objectKeys: string[]): Promise<void> {

@@ -25,7 +25,8 @@ export function SearchScreen() {
     setSelectedLanguageFilter,
   } = useNavigation();
 
-  const [playlistSearch, setPlaylistSearch] = useState(false);
+  const [searchScope, setSearchScope] = useState<'all' | 'songs' | 'playlists'>('all');
+  const playlistSearch = searchScope === 'playlists';
   const [query, setQuery] = useState('');
   const moods = useMemo(() => {
     const present = new Set(songs.map(getSongMood));
@@ -46,11 +47,12 @@ export function SearchScreen() {
   }, [songs, query, activeGenre, activeLanguage, selectedMoodFilter]);
 
   const personalResults = useMemo(() => {
-    if (!playlistSearch || !user) return [];
+    if ((searchScope === 'songs') || !user) return [];
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (searchScope === 'all' && words.length === 0) return [];
     return playlists.filter((playlist) => playlist.owner_id === user.id &&
       words.every((word) => (playlist.name + ' ' + (playlist.description ?? '')).toLowerCase().includes(word)));
-  }, [playlistSearch, playlists, query, user]);
+  }, [searchScope, playlists, query, user]);
 
   return (
     <div className="space-y-4 px-4 pb-6 pt-4 md:px-6 lg:px-8">
@@ -61,9 +63,10 @@ export function SearchScreen() {
         </p>
       </header>
 
-      <div aria-label="Search type" className="flex gap-2">
-        <button className={moodChip} aria-pressed={!playlistSearch} onClick={() => setPlaylistSearch(false)}>Songs</button>
-        <button className={moodChip} aria-pressed={playlistSearch} onClick={() => setPlaylistSearch(true)}>Playlists</button>
+      <div aria-label="Search type" className="flex flex-wrap gap-2">
+        <button className={moodChip} aria-pressed={searchScope === 'all'} onClick={() => setSearchScope('all')}>All</button>
+        <button className={moodChip} aria-pressed={searchScope === 'songs'} onClick={() => setSearchScope('songs')}>Songs</button>
+        <button className={moodChip} aria-pressed={searchScope === 'playlists'} onClick={() => setSearchScope('playlists')}>Playlists</button>
       </div>
 
       {/* Search Input */}
@@ -73,8 +76,8 @@ export function SearchScreen() {
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={playlistSearch ? "Search shared playlists" : "Search Marathi, Hindi, Gujarati, Romantic..."}
-          aria-label={playlistSearch ? "Search playlists" : "Search songs"}
+          placeholder={playlistSearch ? "Search SADify & personal playlists" : "Search songs, artists, albums, or playlists..."}
+          aria-label={playlistSearch ? "Search playlists" : "Search songs and playlists"}
           className="w-full bg-transparent text-sm text-text-primary placeholder:text-text-muted/60 focus:outline-none"
         />
         {(query || activeGenre || activeLanguage || selectedMoodFilter) && (
@@ -102,6 +105,29 @@ export function SearchScreen() {
         </section>}
         <SharedPlaylists search={query} />
       </> : <>
+      {/* In "All" mode, show separated Playlist Results when a search query is typed */}
+      {searchScope === 'all' && query.trim().length > 0 && (
+        <div className="space-y-4">
+          <SharedPlaylists search={query} />
+          {personalResults.length > 0 && (
+            <section className="space-y-2 rounded-2xl border border-white/10 bg-bg-surface/30 p-3" aria-label="Matching personal playlists">
+              <h2 className="text-sm font-bold text-text-primary">My Playlists ({personalResults.length})</h2>
+              <div className="flex flex-wrap gap-2">
+                {personalResults.map((playlist) => (
+                  <button
+                    key={playlist.id}
+                    type="button"
+                    className={moodChip}
+                    onClick={() => navigate('PlaylistsScreen', { playlistId: playlist.id })}
+                  >
+                    {playlist.name} ({playlist.song_ids.length})
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
       {/* Language Filter Chips */}
       <div className="flex gap-2 overflow-x-auto pb-1 md:flex-wrap md:overflow-visible">
         {LANGUAGE_CHIPS.map((lang) => {

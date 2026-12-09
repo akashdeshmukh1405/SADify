@@ -1,4 +1,10 @@
-export type ImportFailure = { stage: string; reason: string };
+export type ImportFailure = {
+  stage: string;
+  reason: string;
+  httpStatus?: number;
+  errorCode?: string;
+  canRecoverOwn?: boolean;
+};
 
 export function safeImportReason(reason: string): string {
   return reason
@@ -21,6 +27,9 @@ export function describeImportFailure(row: { failure?: ImportFailure; reason?: s
   return {
     stage: row.failure?.stage ? safeImportReason(row.failure.stage) : row.status === 'Invalid File' ? 'Validating audio' : 'Unknown (older import)',
     reason: safeImportReason(row.failure?.reason ?? row.reason ?? 'No error response was recorded.'),
+    ...(typeof row.failure?.httpStatus === 'number' ? { httpStatus: row.failure.httpStatus } : {}),
+    ...(row.failure?.errorCode ? { errorCode: safeImportReason(row.failure.errorCode) } : {}),
+    ...(row.failure?.canRecoverOwn ? { canRecoverOwn: true } : {}),
   };
 }
 
@@ -36,10 +45,19 @@ export function failedImportCsv(rows: readonly {
     return '"' + (/^\s*[=+\-@]|^[\t\r\n]/.test(text) ? "'" : '') + text.replace(/"/g, '""') + '"';
   };
   return [
-    ['Title', 'Original filename', 'Artist', 'File size (bytes)', 'Failed stage', 'Failure reason'],
+    ['Title', 'Original filename', 'Artist', 'File size (bytes)', 'Failed stage', 'Failure reason', 'HTTP status', 'Error code'],
     ...failedImportRows(rows).map((row) => {
       const failure = describeImportFailure(row);
-      return [row.title, importOriginalFilename(row.path), row.artist, row.size, failure.stage, failure.reason];
+      return [
+        row.title,
+        importOriginalFilename(row.path),
+        row.artist,
+        row.size,
+        failure.stage,
+        failure.reason,
+        failure.httpStatus ?? '',
+        failure.errorCode ?? '',
+      ];
     }),
   ].map((row) => row.map(cell).join(',')).join('\r\n');
 }
@@ -89,8 +107,21 @@ export function summarizeImportProgress(rows: readonly {
   const remainingBytes = totalBytes - stagedBytes;
   const percent = saved > 0 && !queued && !uploading && !failed ? 100
     : totalBytes ? Math.min(99, Math.floor(100 * stagedBytes / totalBytes)) : 0;
-  return { totalBytes, uploadedBytes, remainingBytes, selected: selected + duplicates, saved, queued, failed, uploading, duplicates, percent,
-    allAlreadyExist: rows.length > 0 && catalogueDuplicates === rows.length };
+  return {
+    totalBytes,
+    uploadedBytes,
+    remainingBytes,
+    selected: selected + duplicates,
+    saved,
+    queued,
+    failed,
+    uploading,
+    pending: queued + uploading,
+    duplicates,
+    reusedExisting: catalogueDuplicates,
+    percent,
+    allAlreadyExist: rows.length > 0 && catalogueDuplicates === rows.length,
+  };
 }
 
 export function selectFitting<T>(items: T[], slots: number, bytes: number, size: (item: T) => number): T[] {

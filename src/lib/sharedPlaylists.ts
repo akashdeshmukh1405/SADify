@@ -11,10 +11,15 @@ export type SharedPlaylist = {
   language: string;
   category: string;
   cover_song_id: string | null;
+  cover_r2_key?: string | null;
+  cover_size_bytes?: number;
   revision: number;
   song_ids: string[];
 };
-export type SharedPlaylistDetails = Pick<SharedPlaylist, 'name' | 'description' | 'language' | 'category' | 'cover_song_id'>;
+export type SharedPlaylistDetails = Pick<SharedPlaylist, 'name' | 'description' | 'language' | 'category' | 'cover_song_id'> & {
+  cover_r2_key?: string | null;
+  cover_size_bytes?: number;
+};
 
 export async function listSharedPlaylists(): Promise<SharedPlaylist[]> {
   if (!isSupabaseConfigured) return [];
@@ -56,4 +61,17 @@ export function sharedPlaylistSongs(playlist: SharedPlaylist, catalogue: Map<str
     const song = catalogue.get(id);
     return song ? [song] : [];
   });
+}
+
+export function resolveSharedCoverSong(playlist: Pick<SharedPlaylist, 'name' | 'cover_song_id' | 'cover_r2_key' | 'song_ids'>, catalogue: Map<string, Song>) {
+  if (playlist.cover_r2_key) {
+    return { title: playlist.name, cover_r2_key: playlist.cover_r2_key, cover_url: undefined };
+  }
+  const chosen = playlist.cover_song_id ? catalogue.get(playlist.cover_song_id) : undefined;
+  if (chosen && (chosen.cover_r2_key || chosen.cover_url)) return chosen;
+  for (const id of playlist.song_ids) {
+    const track = catalogue.get(id);
+    if (track && (track.cover_r2_key || track.cover_url)) return track;
+  }
+  return { title: playlist.name, cover_r2_key: null, cover_url: undefined };
 }
