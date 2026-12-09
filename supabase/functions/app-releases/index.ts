@@ -78,14 +78,32 @@ Deno.serve(async (req) => {
         version_name:body.installedName, reported_at:new Date().toISOString()});
       return jsonResponse({release:data});
     }
-    if (body?.action === 'download') {
-      if (!validId(body.id) || !int(body.installedCode) || !int(body.sdk)) return jsonResponse({error:'Invalid release request'},400);
-      const {data,error} = await db.from('app_releases').select('apk_key').eq('id',body.id)
+    if (body?.action === 'web_latest') {
+      const {data,error} = await db.from('app_releases').select(fields)
         .or(`status.eq.published,and(status.eq.draft,preview_user_id.eq.${userId})`)
-        .gt('version_code',body.installedCode).lte('min_sdk',body.sdk).maybeSingle();
+        .order('version_code',{ascending:false}).limit(1).maybeSingle();
+      return error ? jsonResponse({error:'Update check unavailable'},503) : jsonResponse({release:data});
+    }
+    if (body?.action === 'download') {
+      const webDownload = body.webDownload === true;
+      if (!validId(body.id) || (!webDownload && (!int(body.installedCode) || !int(body.sdk)))) {
+        return jsonResponse({error:'Invalid release request'},400);
+      }
+      let query = db.from('app_releases').select('apk_key,version_name').eq('id',body.id)
+        .or(`status.eq.published,and(status.eq.draft,preview_user_id.eq.${userId})`);
+      if (!webDownload) query = query.gt('version_code',body.installedCode).lte('min_sdk',body.sdk);
+      const {data,error} = await query.maybeSingle();
       if (error || !data) return jsonResponse({error:'Release is no longer available'},404);
-      const url = await getSignedUrl(createR2Client(),new GetObjectCommand({Bucket:getR2BucketName(),Key:data.apk_key}),{expiresIn:300});
-      return jsonResponse({url});
+      const safeVersion = String(data.version_name ?? '').replace(/[^0-9A-Za-z._-]/g, '') || 'latest';
+      const url = await getSignedUrl(createR2Client(),new GetObjectCommand({
+        Bucket:getR2BucketName(),
+        Key:data.apk_key,
+        ...(webDownload ? {
+          ResponseContentDisposition: `attachment; filename="SADify-v${safeVersion}.apk"`,
+          ResponseContentType: 'application/vnd.android.package-archive',
+        } : {}),
+      }),{expiresIn:300});
+      return jsonResponse({url,expiresIn:300});
     }
     if (role !== 'admin') return jsonResponse({error:'Active administrator required'},403);
     if (body?.action === 'history') {

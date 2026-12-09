@@ -43,3 +43,10 @@ export function shouldOfferUpdate(installed: InstalledVersion, release: Release,
   return Number.isInteger(release.version_code) && release.version_code > installed.versionCode && release.min_sdk <= installed.sdk &&
     (manual || !dismissedAt || now - dismissedAt >= 24 * 60 * 60 * 1000);
 }
+
+export function isAppleMobileDevice(nav: Pick<Navigator, 'userAgent' | 'maxTouchPoints'> | undefined = typeof navigator !== 'undefined' ? navigator : undefined): boolean {
+  if (!nav) return false;
+  const ua = nav.userAgent || '';
+  if (/iPhone|iPad|iPod/i.test(ua)) return true;
+  return /Macintosh/i.test(ua) && (nav.maxTouchPoints ?? 0) > 1;
+}

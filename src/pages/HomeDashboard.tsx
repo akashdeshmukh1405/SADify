@@ -2,6 +2,7 @@ import { getSongMood, SONG_MOODS } from '../lib/songClassification';
 import { ArrowDownToLine, ArrowUpRight, Disc3, Headphones, Heart, ListMusic, Play } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { AlbumCover } from '../components/songs/AlbumCover';
+import { WebApkUpdateCard } from '../components/updates/WebApkUpdateCard';
 import { useAuth } from '../context/AuthContext';
 import { useDownloads } from '../context/DownloadContext';
 import { useLibrary } from '../context/LibraryContext';
@@ -111,6 +112,8 @@ export function HomeDashboard() {
         <button type="button" onClick={() => navigate('PlaylistsScreen')}><ListMusic aria-hidden size={20} /> Playlists</button>
         <button type="button" onClick={() => navigate('DownloadsScreen')}><ArrowDownToLine aria-hidden size={20} /> Downloads</button>
       </div>
+
+      <WebApkUpdateCard placement="home" />
 
       {isOffline && shelf('Downloaded Music', localSongs, () => navigate('DownloadsScreen'))}
       {shelf('Recently Played', collection.recent)}

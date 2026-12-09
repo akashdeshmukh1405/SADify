@@ -14,6 +14,8 @@ async function main() {
   const transitions = [], puts = [], deletions = [];
   let handler;
   let latest = null;
+  let telemetryUpserts = 0;
+  let lastSignedCmd = null;
   const database = {
     from(table) {
       const query = {
@@ -25,6 +27,7 @@ async function main() {
       };
       if (table === 'app_installed_versions') query.upsert = async row => {
         assert.equal(row.user_id,'fixture-user');
+        telemetryUpserts++;
         return {error:null};
       };
       return query;
@@ -47,6 +50,7 @@ async function main() {
     'npm:@aws-sdk/s3-request-presigner':{getSignedUrl:async (_,cmd,options) => {
       assert.equal(options.expiresIn,300);
       assert.equal(cmd.options.Key,'releases/fixture.apk');
+      lastSignedCmd = cmd.options;
       return 'https://fixture.invalid/authorized';
     }},
     '../_shared/r2Client.ts':{
@@ -88,6 +92,18 @@ async function main() {
   assert.deepEqual(await (await send('member',checkArgs)).json(),{release:null});
   latest = {id, version_code:5, version_name:'1.0.4', min_sdk:26, apk_key:'releases/fixture.apk'};
   assert.equal((await (await send('member',checkArgs)).json()).release.version_code,5);
+  const beforeWebTelemetry = telemetryUpserts;
+  assert.equal((await send('',{action:'web_latest'})).status,401);
+  assert.equal((await send('pending',{action:'web_latest'})).status,403);
+  assert.equal((await (await send('member',{action:'web_latest'})).json()).release.version_code,5);
+  assert.equal(telemetryUpserts, beforeWebTelemetry, 'web_latest must never overwrite native telemetry');
+  const webDlRes = await send('member',{action:'download',id,webDownload:true});
+  assert.equal(webDlRes.status,200);
+  const webDlBody = await webDlRes.json();
+  assert.equal(webDlBody.url,'https://fixture.invalid/authorized');
+  assert.equal(webDlBody.expiresIn,300);
+  assert.equal(lastSignedCmd.ResponseContentDisposition,'attachment; filename="SADify-v1.0.4.apk"');
+  assert.equal(lastSignedCmd.ResponseContentType,'application/vnd.android.package-archive');
     assert.equal((await send('member',{action:'publish',id})).status,403);
     assert.equal((await send('member',{action:'cleanup',id})).status,403);
     assert.equal((await send('member',{action:'set_preview',id,previewUserId:id})).status,403);
@@ -160,7 +176,7 @@ async function main() {
   assert.equal(deletions.length,1);
   assert.deepEqual(transitions.slice(-3).map(([,args])=>args.p_action),['publish','claim','retire']);
 
-  const { shouldOfferUpdate } = await import('data:text/javascript;base64,'+Buffer.from(
+  const { shouldOfferUpdate, isAppleMobileDevice } = await import('data:text/javascript;base64,'+Buffer.from(
     stripTypeScriptTypes(fs.readFileSync('src/lib/appReleases.ts','utf8')).replace(/^import .*;\r?\n/gm,'')
       .replace(/export const SadifyUpdates[\s\S]*?\('SadifyUpdates'\);/,""),
   ).toString('base64'));
@@ -171,6 +187,10 @@ async function main() {
   assert(!shouldOfferUpdate(installed,{...release,min_sdk:38},0,1000000,false));
   assert(!shouldOfferUpdate(installed,release,990000,1000000,false));
   assert(shouldOfferUpdate(installed,release,990000,1000000,true));
+  assert(isAppleMobileDevice({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', maxTouchPoints: 5 }));
+  assert(isAppleMobileDevice({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', maxTouchPoints: 5 }));
+  assert(!isAppleMobileDevice({ userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/130.0.0.0 Mobile', maxTouchPoints: 5 }));
+  assert(!isAppleMobileDevice({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0', maxTouchPoints: 0 }));
   console.log('PASS local mocked release API: authorization, compatible availability, short-lived download, detached proof, package/version mismatch, wrong signer, tampering, draft, publish, and cleanup sequencing.');
   console.log('PASS Android version comparison and optional dismissal logic.');
 }

@@ -7,7 +7,28 @@ import { SadifyBrand } from '../layout/SidebarNav';
 
 const primaryBtn = 'min-h-11 rounded-xl bg-accent-primary px-4 text-sm font-bold text-bg-primary transition-colors hover:bg-emerald-400 disabled:opacity-50';
 const secondaryBtn = 'min-h-11 rounded-xl border border-white/15 bg-bg-primary px-4 text-sm font-semibold text-text-primary transition-colors hover:border-emerald-400/40 disabled:opacity-50';
-const UpdateContext = createContext({ check: () => {}, enabled: false, status: '' });
+const UpdateContext = createContext<{
+  check: () => void;
+  enabled: boolean;
+  status: string;
+  webRelease: Release | null;
+  webLoading: boolean;
+  webError: string;
+  refreshWebRelease: () => void;
+}>({
+  check: () => {},
+  enabled: false,
+  status: '',
+  webRelease: null,
+  webLoading: false,
+  webError: '',
+  refreshWebRelease: () => {},
+});
+
+export function useWebApkUpdate() {
+  const { webRelease, webLoading, webError, refreshWebRelease } = useContext(UpdateContext);
+  return { webRelease, webLoading, webError, refreshWebRelease };
+}
 
 export function CheckForUpdates() {
   const { check, enabled, status } = useContext(UpdateContext);
@@ -20,15 +41,21 @@ export function CheckForUpdates() {
 export function AppUpdateProvider({ children }: { children: ReactNode }) {
   const { user, isOfflineSession } = useAuth();
   const android = Capacitor.getPlatform() === 'android';
-  const enabled = Boolean(android && user?.status === 'approved' && user.is_active && !user.must_change_password);
+  const eligible = Boolean(user?.status === 'approved' && user.is_active && !user.must_change_password);
+  const enabled = Boolean(android && eligible);
+  const webEnabled = Boolean(!Capacitor.isNativePlatform() && eligible && !isOfflineSession);
   const [offer, setOffer] = useState<{ release: Release; installed: InstalledVersion } | null>(null);
   const [status, setStatus] = useState('');
   const [failure, setFailure] = useState('');
   const [download, setDownload] = useState<UpdateProgress | null>(null);
   const [phase, setPhase] = useState<'offer' | 'downloading' | 'ready' | 'installing'>('offer');
   const [online, setOnline] = useState(navigator.onLine);
+  const [webRelease, setWebRelease] = useState<Release | null>(null);
+  const [webLoading, setWebLoading] = useState(false);
+  const [webError, setWebError] = useState('');
   const lastCheck = useRef(0);
   const checking = useRef(false);
+  const webChecking = useRef(false);
   const operation = useRef(0);
   // Session-only dismissal: prevents nagging during the current session while re-showing on next fresh app launch.
   const sessionDismissed = useRef<Record<number, number>>({});
@@ -53,9 +80,41 @@ export function AppUpdateProvider({ children }: { children: ReactNode }) {
     setOffer(null);
     setStatus('');
     setPhase('offer');
+    setWebRelease(null);
+    setWebError('');
+    setWebLoading(false);
     operation.current++;
     if (android) void SadifyUpdates.cancel().catch(() => undefined);
   }, [android, enabled, user?.id]);
+
+  const loadWebRelease = useCallback(async () => {
+    if (!webEnabled || webChecking.current) return;
+    if (!navigator.onLine) {
+      setWebError('Connect to the internet to check for Android updates.');
+      return;
+    }
+    const owner = user?.id;
+    webChecking.current = true;
+    setWebLoading(true);
+    setWebError('');
+    try {
+      const { release } = await releaseRequest<{ release: Release | null }>({ action: 'web_latest' });
+      if (activeAccount.current !== owner) return;
+      setWebRelease(release ?? null);
+    } catch {
+      if (activeAccount.current === owner) {
+        setWebError('Unable to check for Android updates right now.');
+      }
+    } finally {
+      webChecking.current = false;
+      if (activeAccount.current === owner) setWebLoading(false);
+    }
+  }, [user?.id, webEnabled]);
+
+  useEffect(() => {
+    if (!webEnabled || !online) return;
+    void loadWebRelease();
+  }, [loadWebRelease, online, webEnabled]);
 
   const check = useCallback(async (manual = false) => {
     if (!enabled || checking.current) return;
@@ -161,7 +220,15 @@ export function AppUpdateProvider({ children }: { children: ReactNode }) {
   const pct = download && download.total > 0 ? Math.min(100, Math.floor((download.received / download.total) * 100)) : 0;
   const eta = download ? displayEta(download.received, download.total, download.bytesPerSecond) : '';
 
-  return <UpdateContext.Provider value={{ enabled, check: () => void check(true), status }}>
+  return <UpdateContext.Provider value={{
+    enabled,
+    check: () => void check(true),
+    status,
+    webRelease,
+    webLoading,
+    webError,
+    refreshWebRelease: () => void loadWebRelease(),
+  }}>
     {children}
     {visible && offer && <dialog ref={dialog} aria-labelledby="sadify-update-title"
       onCancel={(event) => { event.preventDefault(); if (phase !== 'installing') dismiss(); }}
