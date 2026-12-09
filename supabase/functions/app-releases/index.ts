@@ -4,7 +4,7 @@ import { getSignedUrl } from 'npm:@aws-sdk/s3-request-presigner';
 import { corsHeaders, createR2Client, getR2BucketName, jsonResponse, verifyCaller } from '../_shared/r2Client.ts';
 
 const maxApkBytes = 16 * 1024 * 1024;
-const fields = 'id,version_name,version_code,min_sdk,apk_size,sha256,notes,mandatory,status,published_at,created_at';
+const fields = 'id,version_name,version_code,min_sdk,apk_size,sha256,notes,mandatory,status,published_at,created_at,preview_user_id';
 const int = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 2147483647;
 const validId = (id: unknown): id is string =>
@@ -69,8 +69,9 @@ Deno.serve(async (req) => {
     if (body?.action === 'latest') {
       if (!int(body.sdk) || !int(body.installedCode) || typeof body.installedName !== 'string' ||
           body.installedName.length < 1 || body.installedName.length > 48) return jsonResponse({error:'Invalid installed version'},400);
-      const {data,error} = await db.from('app_releases').select(fields).eq('status','published').lte('min_sdk',body.sdk)
-        .gt('version_code',body.installedCode).order('version_code',{ascending:false}).limit(1).maybeSingle();
+      const {data,error} = await db.from('app_releases').select(fields)
+        .or(`status.eq.published,and(status.eq.draft,preview_user_id.eq.${userId})`)
+        .lte('min_sdk',body.sdk).gt('version_code',body.installedCode).order('version_code',{ascending:false}).limit(1).maybeSingle();
       if (error) return jsonResponse({error:'Update check unavailable'},503);
       // This is client-reported telemetry, never an authorization signal.
       await db.from('app_installed_versions').upsert({user_id:userId, version_code:body.installedCode,
@@ -79,7 +80,8 @@ Deno.serve(async (req) => {
     }
     if (body?.action === 'download') {
       if (!validId(body.id) || !int(body.installedCode) || !int(body.sdk)) return jsonResponse({error:'Invalid release request'},400);
-      const {data,error} = await db.from('app_releases').select('apk_key').eq('id',body.id).eq('status','published')
+      const {data,error} = await db.from('app_releases').select('apk_key').eq('id',body.id)
+        .or(`status.eq.published,and(status.eq.draft,preview_user_id.eq.${userId})`)
         .gt('version_code',body.installedCode).lte('min_sdk',body.sdk).maybeSingle();
       if (error || !data) return jsonResponse({error:'Release is no longer available'},404);
       const url = await getSignedUrl(createR2Client(),new GetObjectCommand({Bucket:getR2BucketName(),Key:data.apk_key}),{expiresIn:300});
@@ -88,13 +90,21 @@ Deno.serve(async (req) => {
     if (role !== 'admin') return jsonResponse({error:'Active administrator required'},403);
     if (body?.action === 'history') {
       const page = Number.isInteger(body.page) && body.page >= 0 && body.page < 10000 ? body.page : 0;
-      const [releases,versions] = await Promise.all([
+      const [releases,versions,testers] = await Promise.all([
         db.from('app_releases').select(fields).order('version_code',{ascending:false}).range(page*30,page*30+29),
         db.from('app_installed_versions').select('version_name,version_code,reported_at,users!inner(display_name,is_active,status)')
           .eq('users.is_active',true).eq('users.status','approved').order('reported_at',{ascending:false}),
+        db.from('users').select('id,display_name,email,role').eq('status','approved').eq('is_active',true).eq('must_change_password',false).order('display_name'),
       ]);
-      return releases.error || versions.error ? jsonResponse({error:'Release history unavailable'},503) :
-        jsonResponse({releases:releases.data,versions:versions.data});
+      return releases.error || versions.error || testers.error ? jsonResponse({error:'Release history unavailable'},503) :
+        jsonResponse({releases:releases.data,versions:versions.data,testers:testers.data ?? []});
+    }
+    if (body?.action === 'set_preview') {
+      if (!validId(body?.id) || (body.previewUserId !== null && body.previewUserId !== undefined && !validId(body.previewUserId))) {
+        return jsonResponse({error:'Invalid preview target'},400);
+      }
+      const {error} = await db.rpc('sadify_set_release_preview',{p_id:body.id,p_preview_user_id:body.previewUserId ?? null});
+      return error ? jsonResponse({error:'Preview target requires a draft release and an active approved user'},409) : jsonResponse({ok:true});
     }
     if (!validId(body?.id) || !['publish','withdraw','cleanup'].includes(body?.action)) return jsonResponse({error:'Invalid release action'},400);
     const {data,error} = await db.rpc('sadify_release_transition',{

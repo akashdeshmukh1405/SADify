@@ -3,6 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { displayMB, releaseRequest, type Release } from '../../lib/appReleases';
 
 type VersionReport = { version_name: string; version_code: number; reported_at: string; users: { display_name: string } };
+type PreviewTester = { id: string; display_name: string; email: string; role: string };
 type ReleaseProof = { versionName: string; versionCode: number; sha256: string };
 const control = 'min-h-11 min-w-0 max-w-full rounded-xl border border-white/15 bg-bg-primary px-3 py-1 text-sm disabled:opacity-50';
 const actionClass = control + ' text-emerald-200';
@@ -13,6 +14,8 @@ export function ReleaseManagement() {
   const [open, setOpen] = useState(false);
   const [releases, setReleases] = useState<Release[]>([]);
   const [versions, setVersions] = useState<VersionReport[]>([]);
+  const [testers, setTesters] = useState<PreviewTester[]>([]);
+  const [previewChoice, setPreviewChoice] = useState<Record<string, string>>({});
   const [page, setPage] = useState(0);
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
@@ -25,9 +28,15 @@ export function ReleaseManagement() {
   const [message, setMessage] = useState('');
 
   async function load() {
-    const result = await releaseRequest<{ releases:Release[]; versions:VersionReport[] }>({ action:'history', page });
+    const result = await releaseRequest<{ releases: Release[]; versions: VersionReport[]; testers?: PreviewTester[] }>({ action: 'history', page });
     setReleases(result.releases);
     setVersions(result.versions);
+    setTesters(result.testers ?? []);
+    const map: Record<string, string> = {};
+    for (const rel of result.releases) {
+      map[rel.id] = rel.preview_user_id ?? '';
+    }
+    setPreviewChoice(map);
   }
   useEffect(() => {
     if (open && enabled) void load().catch(() => setMessage('Release history unavailable.'));
@@ -97,8 +106,38 @@ export function ReleaseManagement() {
         <p className="break-all text-xs text-text-muted">{displayMB(release.apk_size)} · SHA-256 {release.sha256}
           {release.published_at && ' · ' + new Date(release.published_at).toLocaleDateString()}</p>
         {release.notes && <p className="whitespace-pre-wrap break-words text-sm">{release.notes}</p>}
-        {release.status === 'draft' && <label className="block"><input type="checkbox" disabled={busy} checked={mandatory[release.id] ?? false}
-          onChange={e=>setMandatory(current=>({ ...current, [release.id]:e.target.checked }))} /> Require this update while online</label>}
+        {release.status === 'draft' && <div className="space-y-2 rounded-lg border border-emerald-500/20 bg-bg-primary p-2.5 text-xs">
+          <label className="block"><input type="checkbox" disabled={busy} checked={mandatory[release.id] ?? false}
+            onChange={e=>setMandatory(current=>({ ...current, [release.id]:e.target.checked }))} /> Require this update while online</label>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              className={control + ' text-xs'}
+              aria-label="Controlled preview tester"
+              disabled={busy}
+              value={previewChoice[release.id] ?? release.preview_user_id ?? ''}
+              onChange={(e) => setPreviewChoice((curr) => ({ ...curr, [release.id]: e.target.value }))}
+            >
+              <option value="">Not targeted (draft hidden from all users)</option>
+              {testers.map((tester) => (
+                <option key={tester.id} value={tester.id}>
+                  {tester.display_name} ({tester.role})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className={actionClass + ' text-xs'}
+              disabled={busy}
+              onClick={() => void perform(
+                () => releaseRequest({ action: 'set_preview', id: release.id, previewUserId: (previewChoice[release.id] ?? '') || null }),
+                (previewChoice[release.id] ?? '') ? 'Controlled tester preview updated (not visible to other users).' : 'Preview targeting cleared.'
+              )}
+            >
+              Save preview tester
+            </button>
+          </div>
+          {release.preview_user_id && <p className="text-emerald-300">Active private preview for selected test account only.</p>}
+        </div>}
         {(['publish','withdraw','cleanup'] as const).filter(action => action === 'publish' ? release.status === 'draft' :
           action === 'withdraw' ? release.status === 'published' : ['draft','withdrawn','uploading','deleting'].includes(release.status))
           .map(action => <button key={action} className={actionClass+' mr-2'} disabled={busy} onClick={() => {

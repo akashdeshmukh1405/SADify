@@ -17,10 +17,11 @@ async function main() {
   const database = {
     from(table) {
       const query = {
-        select: () => query, eq: () => query, lte: () => query, gt: () => query,
+        select: () => query, eq: () => query, or: () => query, lte: () => query, gt: () => query,
         order: () => query, limit: () => query,
         maybeSingle: async () => ({ data: latest, error:null }),
         upsert: async () => ({error:null}),
+        then: (resolve) => Promise.resolve({ data: [], error: null }).then(resolve),
       };
       if (table === 'app_installed_versions') query.upsert = async row => {
         assert.equal(row.user_id,'fixture-user');
@@ -87,8 +88,12 @@ async function main() {
   assert.deepEqual(await (await send('member',checkArgs)).json(),{release:null});
   latest = {id, version_code:5, version_name:'1.0.4', min_sdk:26, apk_key:'releases/fixture.apk'};
   assert.equal((await (await send('member',checkArgs)).json()).release.version_code,5);
-  assert.equal((await send('member',{action:'publish',id})).status,403);
-  assert.equal((await send('member',{action:'cleanup',id})).status,403);
+    assert.equal((await send('member',{action:'publish',id})).status,403);
+    assert.equal((await send('member',{action:'cleanup',id})).status,403);
+    assert.equal((await send('member',{action:'set_preview',id,previewUserId:id})).status,403);
+    assert.equal((await send('admin',{action:'set_preview',id,previewUserId:'bad-uuid'})).status,400);
+    assert.equal((await send('admin',{action:'set_preview',id,previewUserId:id})).status,200);
+    assert.equal(transitions.pop()[0],'sadify_set_release_preview');
   assert.equal((await (await send('member',{action:'download',id,installedCode:4,sdk:37})).json()).url,'https://fixture.invalid/authorized');
   latest = null;
   assert.equal((await send('member',{action:'download',id,installedCode:4,sdk:37})).status,404);

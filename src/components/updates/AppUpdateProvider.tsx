@@ -2,15 +2,17 @@ import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { SadifyUpdates, displayMB, releaseRequest, shouldOfferUpdate, type InstalledVersion, type Release, type UpdateProgress } from '../../lib/appReleases';
+import { SadifyUpdates, displayEta, displayMB, displayTransferRate, releaseRequest, shouldOfferUpdate, type InstalledVersion, type Release, type UpdateProgress } from '../../lib/appReleases';
+import { SadifyBrand } from '../layout/SidebarNav';
 
-const button = 'min-h-11 rounded-xl border border-emerald-400/40 bg-bg-elevated px-4 text-sm font-semibold disabled:opacity-50';
+const primaryBtn = 'min-h-11 rounded-xl bg-accent-primary px-4 text-sm font-bold text-bg-primary transition-colors hover:bg-emerald-400 disabled:opacity-50';
+const secondaryBtn = 'min-h-11 rounded-xl border border-white/15 bg-bg-primary px-4 text-sm font-semibold text-text-primary transition-colors hover:border-emerald-400/40 disabled:opacity-50';
 const UpdateContext = createContext({ check: () => {}, enabled: false, status: '' });
 
 export function CheckForUpdates() {
   const { check, enabled, status } = useContext(UpdateContext);
   return enabled && <div className="space-y-1">
-    <button type="button" className={button} onClick={check}>Check for Updates</button>
+    <button type="button" className={secondaryBtn + ' border-emerald-400/40'} onClick={check}>Check for Updates</button>
     {status && <p role="status" className="text-sm text-text-muted">{status}</p>}
   </div>;
 }
@@ -28,6 +30,8 @@ export function AppUpdateProvider({ children }: { children: ReactNode }) {
   const lastCheck = useRef(0);
   const checking = useRef(false);
   const operation = useRef(0);
+  // Session-only dismissal: prevents nagging during the current session while re-showing on next fresh app launch.
+  const sessionDismissed = useRef<Record<number, number>>({});
   const activeAccount = useRef(user?.id);
   activeAccount.current = user?.id;
   const dialog = useRef<HTMLDialogElement>(null);
@@ -43,6 +47,7 @@ export function AppUpdateProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('offline', connection);
     };
   }, []);
+
   useEffect(() => {
     lastCheck.current = 0;
     setOffer(null);
@@ -66,12 +71,14 @@ export function AppUpdateProvider({ children }: { children: ReactNode }) {
     try {
       const installed = await SadifyUpdates.installedVersion();
       const { release } = await releaseRequest<{ release: Release | null }>({
-        action:'latest', sdk:installed.sdk, installedName:installed.versionName, installedCode:installed.versionCode,
+        action: 'latest', sdk: installed.sdk, installedName: installed.versionName, installedCode: installed.versionCode,
       });
       if (activeAccount.current !== owner) return;
-      let dismissed = 0;
-      try { dismissed = release ? Number(localStorage.getItem('sadify-update-dismissed:' + release.version_code)) : 0; } catch { /* preference unavailable */ }
-      if (release && shouldOfferUpdate(installed, release, dismissed, Date.now(), manual)) {
+      if (release) {
+        try { localStorage.removeItem('sadify-update-dismissed:' + release.version_code); } catch { /* ignore */ }
+      }
+      const dismissedAt = release ? (sessionDismissed.current[release.version_code] ?? 0) : 0;
+      if (release && shouldOfferUpdate(installed, release, dismissedAt, Date.now(), manual)) {
         setOffer({ release, installed });
         setPhase('offer');
         setFailure('');
@@ -84,37 +91,40 @@ export function AppUpdateProvider({ children }: { children: ReactNode }) {
   }, [enabled, isOfflineSession, user?.id]);
 
   useEffect(() => {
-    if (!enabled || offer) return;
+    if (!enabled || offer || !online || isOfflineSession) return;
     void check();
     const listener = App.addListener('appStateChange', ({ isActive }) => { if (isActive) void check(); });
     return () => { void listener.then(handle => handle.remove()).catch(() => undefined); };
-  }, [check, enabled, offer]);
+  }, [check, enabled, isOfflineSession, offer, online]);
 
   useEffect(() => { if (visible && dialog.current && !dialog.current.open) dialog.current.showModal(); }, [visible]);
+
   async function stop() {
     ++operation.current;
     await SadifyUpdates.cancel().catch(() => undefined);
     setPhase('offer');
     setDownload(null);
   }
+
   function dismiss() {
     if (!canDismiss) return;
-    if (offer) try { localStorage.setItem('sadify-update-dismissed:' + offer.release.version_code, String(Date.now())); } catch { /* preference unavailable */ }
+    if (offer) sessionDismissed.current[offer.release.version_code] = Date.now();
     void stop();
     setOffer(null);
   }
+
   async function install(release: Release) {
     const attempt = operation.current;
     setPhase('installing');
     setFailure('');
     try {
-      const result = await SadifyUpdates.install({ versionName:release.version_name, versionCode:release.version_code });
+      const result = await SadifyUpdates.install({ versionName: release.version_name, versionCode: release.version_code });
       if (operation.current !== attempt) return;
       if (result.permissionRequired) {
         setFailure('Allow SADify to install apps in Android Settings, then return and tap Install.');
         setPhase('ready');
       } else if (result.cancelled) {
-        setFailure('Installation was cancelled. Download again to retry.');
+        setFailure('Installation was cancelled. Tap Update Now or Retry when ready.');
         setPhase('offer');
       } else setPhase('ready');
     } catch (error) {
@@ -123,6 +133,7 @@ export function AppUpdateProvider({ children }: { children: ReactNode }) {
       setPhase('offer');
     }
   }
+
   async function update() {
     if (!offer || phase === 'downloading' || phase === 'installing') return;
     if (!navigator.onLine) { setFailure('Connect to the internet to download this update.'); return; }
@@ -135,10 +146,10 @@ export function AppUpdateProvider({ children }: { children: ReactNode }) {
     try {
       listener = await SadifyUpdates.addListener('progress', value => { if (attempt === operation.current) setDownload(value); });
       const { url } = await releaseRequest<{ url: string }>({
-        action:'download', id:release.id, sdk:installed.sdk, installedCode:installed.versionCode,
+        action: 'download', id: release.id, sdk: installed.sdk, installedCode: installed.versionCode,
       });
       if (attempt !== operation.current) return;
-      await SadifyUpdates.download({ url, size:release.apk_size, sha256:release.sha256, versionCode:release.version_code, versionName:release.version_name });
+      await SadifyUpdates.download({ url, size: release.apk_size, sha256: release.sha256, versionCode: release.version_code, versionName: release.version_name });
       if (attempt === operation.current) await install(release);
     } catch (error) {
       if (attempt !== operation.current) return;
@@ -147,27 +158,74 @@ export function AppUpdateProvider({ children }: { children: ReactNode }) {
     } finally { await listener?.remove().catch(() => undefined); }
   }
 
-  return <UpdateContext.Provider value={{ enabled, check:() => void check(true), status }}>
+  const pct = download && download.total > 0 ? Math.min(100, Math.floor((download.received / download.total) * 100)) : 0;
+  const eta = download ? displayEta(download.received, download.total, download.bytesPerSecond) : '';
+
+  return <UpdateContext.Provider value={{ enabled, check: () => void check(true), status }}>
     {children}
     {visible && offer && <dialog ref={dialog} aria-labelledby="sadify-update-title"
       onCancel={(event) => { event.preventDefault(); if (phase !== 'installing') dismiss(); }}
-      className="m-auto max-h-[80dvh] w-[min(92vw,440px)] overflow-auto rounded-3xl border border-emerald-400/30 bg-bg-elevated p-5 text-text-primary shadow-2xl backdrop:bg-black/70">
-      <h2 id="sadify-update-title" className="text-xl font-bold text-emerald-200">{offer.release.mandatory ? 'SADify update required' : 'SADify update available'}</h2>
-      <p className="my-2 text-sm text-text-muted">{offer.installed.versionName} → {offer.release.version_name} · {displayMB(offer.release.apk_size)}
-        {offer.release.published_at && ' · ' + new Date(offer.release.published_at).toLocaleDateString()}</p>
-      <h3 className="font-semibold">Release notes</h3>
-      <p className="mt-1 whitespace-pre-wrap break-words text-sm">{offer.release.notes || 'No release notes provided.'}</p>
-      {download && <div className="my-3" role="status">
-        <progress max={download.total} value={download.received} className="w-full" aria-label="APK download progress" />
-        <p>{Math.floor(download.received / download.total * 100)}% · {displayMB(download.received)} / {displayMB(download.total)} · {displayMB(download.bytesPerSecond)}/s</p>
+      className="m-auto max-h-[85dvh] w-[min(92vw,440px)] overflow-auto rounded-3xl border border-emerald-400/35 bg-bg-elevated p-5 text-text-primary shadow-2xl backdrop:bg-black/75">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <SadifyBrand />
+        <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
+          {offer.release.mandatory ? 'Required' : 'New Version'}
+        </span>
+      </div>
+
+      <h2 id="sadify-update-title" className="text-xl font-extrabold text-text-primary">
+        {offer.release.mandatory ? 'Update Required' : 'Update Available'}
+      </h2>
+
+      <div className="my-3 grid grid-cols-2 gap-2 rounded-2xl border border-white/10 bg-bg-primary p-3 text-xs">
+        <div>
+          <span className="block text-text-muted">Current version</span>
+          <strong className="text-sm text-text-primary">v{offer.installed.versionName} (code {offer.installed.versionCode})</strong>
+        </div>
+        <div>
+          <span className="block text-text-muted">Latest version</span>
+          <strong className="text-sm text-emerald-300">v{offer.release.version_name} (code {offer.release.version_code})</strong>
+        </div>
+        <div className="col-span-2 border-t border-white/10 pt-2 text-text-muted">
+          Download size: <strong className="text-text-primary">{displayMB(offer.release.apk_size)}</strong>
+          {offer.release.published_at && ' · Published ' + new Date(offer.release.published_at).toLocaleDateString()}
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-white/10 bg-bg-primary/70 p-3">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-accent-primary">What&apos;s New</h3>
+        <p className="mt-1 whitespace-pre-wrap break-words text-sm text-text-primary">
+          {offer.release.notes || 'Bug fixes, playlist improvements, and stability updates.'}
+        </p>
+      </div>
+
+      {download && <div className="my-3 space-y-1.5 rounded-2xl border border-emerald-500/30 bg-bg-primary p-3" role="status">
+        <div className="flex items-center justify-between text-xs font-semibold">
+          <span className="text-emerald-300">Downloading APK…</span>
+          <span className="tabular-nums text-emerald-200">{pct}%</span>
+        </div>
+        <progress max={download.total} value={download.received} className="sadify-import-progress block h-2 w-full" aria-label="APK download progress" />
+        <p className="text-xs text-text-muted tabular-nums">
+          {displayMB(download.received)} / {displayMB(download.total)} · {displayTransferRate(download.bytesPerSecond)}
+          {eta ? ` · ${eta}` : ''}
+        </p>
       </div>}
-      {failure && <p role="alert" className="my-2 text-sm text-rose-300">{failure}</p>}
+
+      {failure && <p role="alert" className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200">{failure}</p>}
+
       <div className="mt-4 flex flex-wrap gap-2">
-        {phase === 'downloading' ? <button className={button} onClick={() => { void stop(); setFailure("Download cancelled. Choose Retry when ready."); }}>Cancel download</button> :
-          <button className={button} disabled={phase === 'installing'} onClick={() => void (phase === 'ready' ? install(offer.release) : update())}>
-            {phase === 'ready' ? 'Install' : phase === 'installing' ? 'Installing...' : failure ? 'Retry' : 'Update Now'}
-          </button>}
-        {canDismiss && phase !== 'installing' && <button className={button} onClick={dismiss}>Maybe Later</button>}
+        {phase === 'downloading' ? (
+          <button type="button" className={secondaryBtn} onClick={() => { void stop(); setFailure('Download cancelled. Tap Retry when ready.'); }}>
+            Cancel
+          </button>
+        ) : (
+          <button type="button" className={primaryBtn + ' flex-1'} disabled={phase === 'installing'} onClick={() => void (phase === 'ready' ? install(offer.release) : update())}>
+            {phase === 'ready' ? 'Install' : phase === 'installing' ? 'Opening Installer...' : failure ? 'Retry' : 'Update Now'}
+          </button>
+        )}
+        {canDismiss && phase !== 'installing' && (
+          <button type="button" className={secondaryBtn} onClick={dismiss}>Later</button>
+        )}
       </div>
     </dialog>}
   </UpdateContext.Provider>;
