@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.HttpsURLConnection;
 
@@ -94,20 +95,67 @@ public class SadifyUpdatesPlugin extends Plugin {
         } catch (Exception error) { call.reject("Installed SADify version is unavailable."); }
     }
 
+    static Long readPositiveWholeLong(Object raw) {
+        if (raw == null || raw == org.json.JSONObject.NULL) return null;
+        if (raw instanceof Long) {
+            long val = (Long) raw;
+            return val >= 1L ? val : null;
+        }
+        if (raw instanceof Integer) {
+            long val = ((Integer) raw).longValue();
+            return val >= 1L ? val : null;
+        }
+        if (raw instanceof Number) {
+            double val = ((Number) raw).doubleValue();
+            if (!Double.isFinite(val) || Math.floor(val) != val || val < 1.0 || val > Long.MAX_VALUE) {
+                return null;
+            }
+            return (long) val;
+        }
+        return null;
+    }
+
+    private static Long readLong(PluginCall call, String name) {
+        JSObject data = call.getData();
+        return data == null ? null : readPositiveWholeLong(data.opt(name));
+    }
+
+    static String normalizeSha256(String hash) {
+        return hash == null ? "" : hash.trim().toLowerCase(Locale.ROOT);
+    }
+
+    static boolean isValidReleaseMetadata(Long size, Long expectedCode, String expectedName, String normalizedHash) {
+        return size != null && size >= 1 && size <= MAX_BYTES
+            && expectedCode != null && expectedCode >= 1
+            && expectedName != null && expectedName.matches("\\d{1,12}\\.\\d{1,12}\\.\\d{1,12}")
+            && normalizedHash != null && normalizedHash.matches("[a-f0-9]{64}");
+    }
+
+    static boolean isValidAuthorizedUrl(String rawUrl) {
+        try {
+            URL url = new URL(rawUrl == null ? "" : rawUrl);
+            return "https".equals(url.getProtocol())
+                && url.getUserInfo() == null
+                && url.getPort() == -1
+                && url.getHost().matches("(?:[a-z0-9-]+\\.)?[a-f0-9]{32}\\.r2\\.cloudflarestorage\\.com")
+                && url.getPath().matches("/(?:[a-zA-Z0-9._-]+/)?releases/[a-f0-9-]{36}\\.apk");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     @PluginMethod public void download(PluginCall call) {
-        Long size = call.getLong("size");
-        Long expectedCode = call.getLong("versionCode");
+        Long size = readLong(call, "size");
+        Long expectedCode = readLong(call, "versionCode");
         String expectedName = call.getString("versionName", "");
-        String hash = call.getString("sha256", "");
+        String hash = normalizeSha256(call.getString("sha256", ""));
+        String rawUrl = call.getString("url", "");
         URL url;
         try {
-            url = new URL(call.getString("url", ""));
-            if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null || url.getPort() != -1 ||
-                !url.getHost().matches("(?:[a-z0-9-]+\\.)?[a-f0-9]{32}\\.r2\\.cloudflarestorage\\.com") ||
-                !url.getPath().matches("/(?:[a-zA-Z0-9._-]+/)?releases/[a-f0-9-]{36}\\.apk")) throw new IOException();
+            if (!isValidAuthorizedUrl(rawUrl)) throw new IOException();
+            url = new URL(rawUrl);
         } catch (Exception error) { call.reject("Invalid authorized APK download address."); return; }
-        if (size == null || size < 1 || size > MAX_BYTES || expectedCode == null || expectedCode < 1 ||
-            !expectedName.matches("\\d{1,12}\\.\\d{1,12}\\.\\d{1,12}") || !hash.matches("[a-f0-9]{64}")) {
+        if (!isValidReleaseMetadata(size, expectedCode, expectedName, hash)) {
             call.reject("Invalid release metadata."); return;
         }
         if (!running.compareAndSet(false,true)) { call.reject("A release download is already running."); return; }
@@ -196,7 +244,7 @@ public class SadifyUpdatesPlugin extends Plugin {
     }
 
     @PluginMethod public void install(PluginCall call) {
-        Long code=call.getLong("versionCode");
+        Long code=readLong(call,"versionCode");
         String name=call.getString("versionName","");
         File file=target();
         if (code==null || running.get() || !file.isFile()) { call.reject("Download and verify the update first."); return; }
