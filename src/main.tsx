@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client'
 import { Capacitor } from '@capacitor/core'
 import './index.css'
 import App from './App.tsx'
+import { applyInitialCachedTheme } from './lib/themes'
+
+applyInitialCachedTheme();
 
 if (
   typeof window !== 'undefined' &&

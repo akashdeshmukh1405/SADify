@@ -6,17 +6,17 @@ export default {
     extend: {
       colors: {
         bg: {
-          primary: '#080B0A',
-          elevated: '#101813',
-          surface: '#1A251E',
+          primary: 'rgb(var(--rgb-bg-primary) / <alpha-value>)',
+          elevated: 'rgb(var(--rgb-bg-elevated) / <alpha-value>)',
+          surface: 'rgb(var(--rgb-bg-surface) / <alpha-value>)',
         },
         accent: {
-          primary: '#43E3A5',
-          secondary: '#397F6C',
+          primary: 'rgb(var(--rgb-accent-primary) / <alpha-value>)',
+          secondary: 'rgb(var(--rgb-accent-secondary) / <alpha-value>)',
         },
         text: {
-          primary: '#F1F7F2',
-          muted: '#A6B5AA',
+          primary: 'rgb(var(--rgb-text-primary) / <alpha-value>)',
+          muted: 'rgb(var(--rgb-text-muted) / <alpha-value>)',
         },
       },
       fontFamily: {
@@ -37,7 +37,7 @@ export default {
         'safe-right': 'env(safe-area-inset-right)',
       },
       boxShadow: {
-        glow: '0 0 24px -4px rgba(16, 185, 129, 0.35)',
+        glow: '0 0 24px -4px rgb(var(--rgb-accent-primary) / 0.35)',
         'glow-indigo': '0 0 24px -4px rgba(99, 102, 241, 0.35)',
       },
     },

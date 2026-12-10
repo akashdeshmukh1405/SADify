@@ -1,5 +1,6 @@
 import { CheckForUpdates } from '../components/updates/AppUpdateProvider';
 import { WebApkUpdateCard } from '../components/updates/WebApkUpdateCard';
+import { ThemeSettingsSection } from '../components/themes/ThemeSettingsSection';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import {
@@ -131,6 +132,7 @@ export function ProfileScreen() {
 
       <CheckForUpdates />
       <WebApkUpdateCard placement="profile" />
+      <ThemeSettingsSection mode="user" />
 
       {/* User Card */}
       <section className="flex items-center gap-4 rounded-3xl border border-white/5 bg-bg-elevated p-4">

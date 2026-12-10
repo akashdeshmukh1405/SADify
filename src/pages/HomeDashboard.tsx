@@ -1,7 +1,8 @@
 import { getSongMood, SONG_MOODS } from '../lib/songClassification';
-import { ArrowDownToLine, ArrowUpRight, Disc3, Headphones, Heart, ListMusic, Play } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpRight, Disc3, Flame, Headphones, Heart, ListMusic, Play } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { AlbumCover } from '../components/songs/AlbumCover';
+import { useTrending } from '../components/trending/TrendingAnnouncementProvider';
 import { WebApkUpdateCard } from '../components/updates/WebApkUpdateCard';
 import { useAuth } from '../context/AuthContext';
 import { useDownloads } from '../context/DownloadContext';
@@ -51,6 +52,7 @@ export function HomeDashboard() {
   const { navigate } = useNavigation();
   const { playSong, favoriteIds } = usePlayer();
   const { isOffline } = useNetworkStatus();
+  const { trendingSongs, trendingPlaylistId } = useTrending();
   const [ranking, setRanking] = useState<{ owner: string; rows: SongPlayCount[] } | null>(null);
 
   useEffect(() => {
@@ -82,6 +84,11 @@ export function HomeDashboard() {
   const featureLabel = isOffline ? 'Play downloads' : collection.recent.length ? 'Play recent tracks' : 'Play recently added';
   const displayName = user?.display_name?.trim();
   const browseSongs = () => navigate('AllSongsScreen', { language: null, genre: null });
+  const trendingTracks = useMemo(() => {
+    if (isOffline || trendingSongs.length === 0) return [];
+    const availableIds = new Set(visibleSongs.map((song) => song.id));
+    return trendingSongs.filter((song) => availableIds.has(song.id));
+  }, [isOffline, trendingSongs, visibleSongs]);
 
   const shelf = (title: string, tracks: Song[], onBrowse?: () => void) => (
     <TrackShelf key={title} title={title} songs={tracks} onBrowse={onBrowse} offlineOnly={isOffline}
@@ -114,6 +121,54 @@ export function HomeDashboard() {
       </div>
 
       <WebApkUpdateCard placement="home" />
+
+      {!isOffline && trendingTracks.length > 0 && (
+        <section aria-label="SADify Trending" className="shelf">
+          <div className="shelf-heading">
+            <div className="flex items-center gap-2">
+              <Flame aria-hidden className="h-5 w-5 text-accent-primary" />
+              <h2>SADify Trending</h2>
+              <span className="rounded-full bg-accent-primary/15 px-2.5 py-0.5 text-[11px] font-semibold text-accent-primary">
+                {trendingTracks.length} {trendingTracks.length === 1 ? 'song' : 'songs'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void playSong(trendingTracks[0], trendingTracks)}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-accent-primary px-3.5 text-xs font-bold text-bg-primary transition-opacity hover:opacity-90"
+              >
+                <Play aria-hidden size={14} fill="currentColor" />
+                Play All
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('PlaylistsScreen', { playlistId: trendingPlaylistId })}
+                className="shelf-link"
+              >
+                View Playlist <ArrowUpRight aria-hidden size={15} />
+              </button>
+            </div>
+          </div>
+          <div className="cover-rail">
+            {trendingTracks.slice(0, 12).map((song) => (
+              <button
+                type="button"
+                className="cover-card group"
+                key={song.id}
+                onClick={() => void playSong(song, trendingTracks)}
+                aria-label={'Play trending ' + song.title}
+              >
+                <div className="relative">
+                  <AlbumCover song={song} size="square" offlineOnly={isOffline} />
+                </div>
+                <p className="mt-3 truncate text-sm font-semibold">{song.title}</p>
+                <p className="mt-1 truncate text-xs text-text-muted">{song.artist}</p>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {isOffline && shelf('Downloaded Music', localSongs, () => navigate('DownloadsScreen'))}
       {shelf('Recently Played', collection.recent)}

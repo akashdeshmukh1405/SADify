@@ -66,14 +66,14 @@ function buildVinylNoiseBuffer(ctx: AudioContext): AudioBuffer {
 
   for (let ch = 0; ch < 2; ch += 1) {
     const data = buffer.getChannelData(ch);
-    let warm = 0;
+    let warm1 = 0;
+    let warm2 = 0;
     for (let i = 0; i < length; i += 1) {
       const white = Math.random() * 2 - 1;
-      // Soft pink/brown noise floor + occasional subtle micro-pop
-      warm = warm * 0.96 + white * 0.04;
-      const isPop = Math.random() < 0.00045;
-      const pop = isPop ? (Math.random() * 2 - 1) * 0.35 : 0;
-      data[i] = Math.max(-1, Math.min(1, warm * 0.45 + pop));
+      // Smooth two-pole band-limited analog tape warmth (zero single-sample impulse crackle spikes)
+      warm1 = warm1 * 0.975 + white * 0.025;
+      warm2 = warm2 * 0.96 + warm1 * 0.04;
+      data[i] = Math.max(-0.25, Math.min(0.25, warm2 * 0.65));
     }
   }
   return buffer;
@@ -509,21 +509,40 @@ export class WebAudioStudioEngine {
     this.loudnessHigh?.gain.setTargetAtTime(master && next.loudnessEnabled ? 2.5 : 0, now, ramp);
 
     // Normalization & AGC + smart headroom trim against heavy boost clipping
+    const hasCustomEq = master && next.eqEnabled && next.bands.some((b) => Math.abs(b) >= 0.05);
+    const hasEffects = Boolean(
+      master &&
+        (hasCustomEq ||
+          next.bassBoostPct > 0 ||
+          next.trebleBoostPct > 0 ||
+          next.virtualSurroundPct > 0 ||
+          next.spatial8dPct > 0 ||
+          next.vinylWarmthPct > 0 ||
+          next.lofiWarmthFilterPct > 0 ||
+          next.loudnessEnabled ||
+          Math.abs(next.stereoBalance) >= 0.01 ||
+          next.reverbPreset !== 'off' ||
+          next.normalizationEnabled ||
+          next.agcEnabled)
+    );
+
     const maxPositiveBoost = Math.max(
       0,
       ...(master && next.eqEnabled ? next.bands : [0])
     );
+    const totalPositiveDb =
+      maxPositiveBoost + bassDb * 0.65 + trebleDb * 0.3 + (master && next.loudnessEnabled ? 3.5 : 0);
     const boostHeadroomLinear =
-      master && (maxPositiveBoost > 4 || bassDb > 4)
-        ? Math.pow(10, -Math.min(6, (maxPositiveBoost + bassDb * 0.45) * 0.28) / 20)
+      hasEffects && totalPositiveDb > 2.5
+        ? Math.pow(10, -Math.min(10.5, (totalPositiveDb - 2.0) * 0.48) / 20)
         : 1.0;
 
     if (master && (next.normalizationEnabled || next.agcEnabled)) {
-      const makeupGain = next.agcEnabled ? 1.38 : 1.24;
+      const makeupGain = next.agcEnabled ? 1.18 : 1.12;
       this.preGain?.gain.setTargetAtTime(boostHeadroomLinear * makeupGain, now, ramp);
-      this.normAgcCompressor?.threshold.setTargetAtTime(next.agcEnabled ? -26 : -20, now, ramp);
+      this.normAgcCompressor?.threshold.setTargetAtTime(next.agcEnabled ? -22 : -18, now, ramp);
       this.normAgcCompressor?.knee.setTargetAtTime(18, now, ramp);
-      this.normAgcCompressor?.ratio.setTargetAtTime(next.agcEnabled ? 6.5 : 3.5, now, ramp);
+      this.normAgcCompressor?.ratio.setTargetAtTime(next.agcEnabled ? 4.0 : 2.8, now, ramp);
     } else {
       this.preGain?.gain.setTargetAtTime(boostHeadroomLinear, now, ramp);
       this.normAgcCompressor?.threshold.setTargetAtTime(0, now, ramp);
@@ -588,12 +607,14 @@ export class WebAudioStudioEngine {
       this.vinylGain.gain.setTargetAtTime(vinylLinear, now, ramp);
     }
 
-    // Clipping Protection brickwall limiter
-    if (master && next.clippingProtectionEnabled) {
-      this.limiter?.threshold.setTargetAtTime(-1.2, now, ramp);
-      this.limiter?.ratio.setTargetAtTime(20, now, ramp);
+    // Clipping Protection safety limiter (bypassed when Original/neutral so commercial peaks stay clean)
+    if (hasEffects && next.clippingProtectionEnabled) {
+      this.limiter?.threshold.setTargetAtTime(-0.8, now, ramp);
+      this.limiter?.knee.setTargetAtTime(6, now, ramp);
+      this.limiter?.ratio.setTargetAtTime(12, now, ramp);
     } else {
       this.limiter?.threshold.setTargetAtTime(0, now, ramp);
+      this.limiter?.knee.setTargetAtTime(0, now, ramp);
       this.limiter?.ratio.setTargetAtTime(1, now, ramp);
     }
   }

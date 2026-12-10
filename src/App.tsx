@@ -1,4 +1,5 @@
 import { AppUpdateProvider } from './components/updates/AppUpdateProvider';
+import { TrendingProvider } from './components/trending/TrendingAnnouncementProvider';
 import { Capacitor } from '@capacitor/core';
 import { Bell, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -9,6 +10,7 @@ import { SoundStudioModal } from './components/player/SoundStudioModal';
 import { AddToPlaylistModal } from './components/playlists/AddToPlaylistModal';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { DownloadProvider } from './context/DownloadContext';
+import { ThemeProvider } from './context/ThemeContext';
 import { LibraryProvider } from './context/LibraryContext';
 import { NavigationProvider, useNavigation } from './context/NavigationContext';
 import { PlayerProvider } from './context/PlayerContext';
@@ -173,19 +175,21 @@ export function App() {
   return (
     <NavigationProvider initialScreen="SplashScreen">
       <AuthProvider>
-        <LibraryProvider>
-          <DownloadProvider>
-            <PlayerProvider>
-              <SoundStudioProvider>
-                <PlaylistModalProvider>
-                  <ErrorBoundary title="SADify encountered an unexpected error">
-                    <AppUpdateProvider><AppRouter /></AppUpdateProvider>
-                  </ErrorBoundary>
-                </PlaylistModalProvider>
-              </SoundStudioProvider>
-            </PlayerProvider>
-          </DownloadProvider>
-        </LibraryProvider>
+        <ThemeProvider>
+          <LibraryProvider>
+            <DownloadProvider>
+              <PlayerProvider>
+                <SoundStudioProvider>
+                  <PlaylistModalProvider>
+                    <ErrorBoundary title="SADify encountered an unexpected error">
+                      <AppUpdateProvider><TrendingProvider><AppRouter /></TrendingProvider></AppUpdateProvider>
+                    </ErrorBoundary>
+                  </PlaylistModalProvider>
+                </SoundStudioProvider>
+              </PlayerProvider>
+            </DownloadProvider>
+          </LibraryProvider>
+        </ThemeProvider>
       </AuthProvider>
     </NavigationProvider>
   );

@@ -178,7 +178,7 @@ export function AddToPlaylistModal() {
                     setCreatingNew(true);
                     setErrorMsg(null);
                   }}
-                  className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-[#10B981]/40 bg-[#10B981]/12 px-4 text-xs font-semibold text-[#10B981] transition-colors hover:bg-[#10B981]/20"
+                  className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl border border-accent-primary/40 bg-accent-primary/15 px-4 text-xs font-semibold text-accent-primary transition-colors hover:bg-accent-primary/25"
                 >
                   <Plus className="h-4 w-4" />
                   Create New Playlist &amp; Add Song
@@ -186,14 +186,14 @@ export function AddToPlaylistModal() {
               ) : (
                 <form
                   onSubmit={(e) => void handleCreateAndAdd(e)}
-                  className="space-y-3 rounded-2xl border border-[#10B981]/30 bg-[#0B0D12] p-3.5"
+                  className="space-y-3 rounded-2xl border border-accent-primary/30 bg-bg-primary p-3.5"
                 >
                   <div className="flex items-center justify-between">
-                    <p className="text-xs font-semibold text-white">New Private Playlist</p>
+                    <p className="text-xs font-semibold text-text-primary">New Private Playlist</p>
                     <button
                       type="button"
                       onClick={() => setCreatingNew(false)}
-                      className="text-xs text-[#9CA3AF] hover:text-white"
+                      className="text-xs text-text-muted hover:text-text-primary"
                     >
                       Cancel
                     </button>
@@ -205,7 +205,7 @@ export function AddToPlaylistModal() {
                     onChange={(e) => setNewName(e.target.value)}
                     placeholder="Playlist name (e.g. Late Night Lo-Fi)"
                     aria-label="New playlist name"
-                    className="h-10 w-full rounded-xl border border-[#242B3D] bg-[#141821] px-3 text-sm text-white placeholder-[#6B7280] outline-none focus:border-[#10B981]"
+                    className="h-10 w-full rounded-xl border border-white/15 bg-bg-elevated px-3 text-sm text-text-primary placeholder-text-muted/70 outline-none focus:border-accent-primary"
                   />
                   <input
                     type="text"
@@ -213,12 +213,12 @@ export function AddToPlaylistModal() {
                     onChange={(e) => setNewDescription(e.target.value)}
                     placeholder="Description (optional)"
                     aria-label="New playlist description"
-                    className="h-10 w-full rounded-xl border border-[#242B3D] bg-[#141821] px-3 text-xs text-white placeholder-[#6B7280] outline-none focus:border-[#10B981]"
+                    className="h-10 w-full rounded-xl border border-white/15 bg-bg-elevated px-3 text-xs text-text-primary placeholder-text-muted/70 outline-none focus:border-accent-primary"
                   />
                   <button
                     type="submit"
                     disabled={submitting || !newName.trim()}
-                    className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#10B981] px-4 text-xs font-semibold text-[#0B0D12] hover:opacity-90 disabled:opacity-45"
+                    className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-accent-primary px-4 text-xs font-semibold text-[var(--accent-ink)] hover:opacity-90 disabled:opacity-45"
                   >
                     <ListPlus className="h-4 w-4" />
                     {submitting ? 'Creating & Adding...' : 'Create & Add Song'}

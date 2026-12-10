@@ -13,6 +13,7 @@ import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { nativeAudioBridge } from '../lib/nativeAudioBridge';
 import { resolveOfflineMediaUrls } from '../lib/offlineStorage';
 import { resolveAudioStreamUrl } from '../lib/streamResolver';
+import { recordTrendingEvent } from '../lib/trending';
 import { getPeekCachedCoverUrl } from '../lib/urlCache';
 import type { PlaybackState, RepeatMode, Song } from '../types';
 import { useAuth } from './AuthContext';
@@ -159,6 +160,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (continuousSecondsRef.current >= 10) {
         recordedPlayForTrackRef.current = true;
         void recordRecentlyPlayed(songId);
+        if (userIdRef.current) {
+          const bucket = Math.floor(Date.now() / 60000);
+          void recordTrendingEvent(songId, 'play', `${userIdRef.current}:${songId}:${bucket}`);
+        }
       }
     }, 1000);
 

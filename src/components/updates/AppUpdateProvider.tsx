@@ -11,6 +11,7 @@ const UpdateContext = createContext<{
   check: () => void;
   enabled: boolean;
   status: string;
+  isUpdateDialogOpen: boolean;
   webRelease: Release | null;
   webLoading: boolean;
   webError: string;
@@ -19,11 +20,16 @@ const UpdateContext = createContext<{
   check: () => {},
   enabled: false,
   status: '',
+  isUpdateDialogOpen: false,
   webRelease: null,
   webLoading: false,
   webError: '',
   refreshWebRelease: () => {},
 });
+
+export function useAppUpdateDialogOpen(): boolean {
+  return useContext(UpdateContext).isUpdateDialogOpen;
+}
 
 export function useWebApkUpdate() {
   const { webRelease, webLoading, webError, refreshWebRelease } = useContext(UpdateContext);
@@ -224,6 +230,7 @@ export function AppUpdateProvider({ children }: { children: ReactNode }) {
     enabled,
     check: () => void check(true),
     status,
+    isUpdateDialogOpen: visible,
     webRelease,
     webLoading,
     webError,

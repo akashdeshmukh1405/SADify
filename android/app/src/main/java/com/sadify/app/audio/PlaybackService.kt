@@ -20,6 +20,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -392,7 +393,10 @@ class PlaybackService : MediaSessionService() {
             if (player != null) {
                 val speed = if (currentMasterEnabled) currentPlaybackSpeed else 1.0f
                 val pitch = if (currentMasterEnabled) 2.0f.pow(currentPitchSemitones / 12.0f) else 1.0f
-                player.playbackParameters = PlaybackParameters(speed, pitch)
+                val target = PlaybackParameters(speed, pitch)
+                if (player.playbackParameters != target) {
+                    player.playbackParameters = target
+                }
             }
             if (currentMasterEnabled && currentCrossfadeSeconds > 0 && !crossfadeTickRunning) {
                 crossfadeTickRunning = true
@@ -446,7 +450,12 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(30_000, 60_000, 2_500, 5_000)
+            .build()
+
         val player = ExoPlayer.Builder(this, renderersFactory)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(dataSourceFactory)
                     .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(3))

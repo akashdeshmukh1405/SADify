@@ -239,9 +239,9 @@ export function SoundStudioModal() {
       aria-label="SADify Sound Studio"
       className="fixed inset-0 z-[60] flex items-end justify-center bg-black/80 backdrop-blur-md md:items-center md:p-6"
     >
-      <div className="flex h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-white/10 bg-[#0B0D12] shadow-2xl pb-safe md:h-[min(860px,calc(100dvh-3rem))] md:rounded-3xl">
+      <div className="flex h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-white/10 bg-bg-primary shadow-2xl pb-safe md:h-[min(860px,calc(100dvh-3rem))] md:rounded-3xl">
         {/* Studio Header */}
-        <header className="flex items-center justify-between gap-3 border-b border-white/10 bg-[#0E1117] px-4 py-3.5 md:px-6">
+        <header className="flex items-center justify-between gap-3 border-b border-white/10 bg-bg-elevated px-4 py-3.5 md:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-accent-primary/15 text-accent-primary">
               <Sliders className="h-5 w-5" />

@@ -22,6 +22,7 @@ import {
 } from '../lib/offlineStorage';
 import { resolveAudioStreamUrl } from '../lib/streamResolver';
 import { isSupabaseConfigured } from '../lib/supabase';
+import { recordTrendingEvent } from '../lib/trending';
 import { getCachedStreamUrl, getPeekCachedCoverUrl } from '../lib/urlCache';
 import type { DownloadedSongRecord, DownloadTaskProgress, Song } from '../types';
 import { useAuth } from './AuthContext';
@@ -181,6 +182,7 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
           ...prev,
           [record.song.id]: { status: 'downloaded', progressPct: 100 },
         }));
+        void recordTrendingEvent(record.song.id, 'download_completed', `${uid}:dl:${record.song.id}`);
         void getOfflineStorageStats(uid).then((stats) => {
           if (activeUserIdRef.current === uid) {
             setAvailableStorageBytes(stats.availableBytes);
@@ -363,6 +365,7 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
           ...prev,
           [song.id]: { status: 'downloaded', progressPct: 100 },
         }));
+        void recordTrendingEvent(song.id, 'download_completed', `${uid}:dl:${song.id}`);
 
         const stats = await getOfflineStorageStats(uid);
         if (activeUserIdRef.current === uid) {

@@ -33,7 +33,7 @@ export function SidebarNav() {
   ));
 
   return (
-    <aside aria-label="Desktop navigation" className="hidden shrink-0 flex-col border-r border-white/10 bg-[#0d1410] pt-safe lg:flex lg:w-[218px] xl:w-[244px]">
+    <aside aria-label="Desktop navigation" className="hidden shrink-0 flex-col border-r border-white/10 bg-[var(--bg-sidebar)] pt-safe lg:flex lg:w-[218px] xl:w-[244px]">
       <button type="button" className="self-start px-5 pb-7 pt-6 text-left" aria-label="SADify home" onClick={() => open('HomeDashboard')}><SadifyBrand /></button>
       <nav className="flex-1 space-y-1 overflow-y-auto px-3" aria-label="Library">
         {renderItems(library)}

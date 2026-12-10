@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import { FolderPlus, ListMusic, Music2, Search } from 'lucide-react';
+import { Flame, FolderPlus, ListMusic, Music2, Search } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useLibrary } from '../../context/LibraryContext';
 import { useNavigation } from '../../context/NavigationContext';
@@ -8,11 +8,13 @@ import { buildCsvLookupMap, downloadSampleCsvTemplate, findMatchingCsvRow, parse
 import { formatDuration } from '../../lib/format';
 import { MAX_IMPORT_FILES, describeImportFailure, failedImportCsv, failedImportRows, failedRetryIds, importOriginalFilename, safeImportReason, hasUnfinishedImport, importPlaylistOrder, loadImportCovers, processImportQueue, readDroppedImport, restoreImportQueue, retryImport, saveImportCovers, selectFitting, serializeImportQueue, summarizeImportProgress, type ImportFailure, type ImportFile } from '../../lib/smartImport';
 import { deleteCatalogueMedia, ImportUploadError, uploadSharedPlaylistCover, uploadTrackToR2, type StagedUploadItem, type UploadProgress } from '../../lib/storageService';
-import { listSharedPlaylists, saveSharedPlaylist, writeSharedTracks, type SharedPlaylist } from '../../lib/sharedPlaylists';
+import { isCanonicalTrendingPlaylist, listSharedPlaylists, saveSharedPlaylist, writeSharedTracks, type SharedPlaylist } from '../../lib/sharedPlaylists';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+import { upsertTrendingSongs } from '../../lib/trending';
 import { isAllowedAudioFile, lookupImportHashes, possibleDuplicateKey } from '../../lib/uploadValidator';
 import type { Song } from '../../types';
 import { asSongMood, asUploadLanguage, buildCatalogueLanguageLookup, classifySong, SONG_MOODS, UPLOAD_LANGUAGES, type SongMood } from '../../lib/songClassification';
+import { useTrending } from '../trending/TrendingAnnouncementProvider';
 import { StorageMeter } from './StorageMeter';
 
 type Entry = Omit<StagedUploadItem, 'file'> & {
@@ -34,6 +36,8 @@ type Entry = Omit<StagedUploadItem, 'file'> & {
   transfer?: UploadProgress;
   transferredBytes?: number;
   catalogueDuplicate?: boolean;
+  trendingOverride?: 'inherit' | 'yes' | 'no';
+  trendingDurationDays?: number;
   failure?: ImportFailure;
 };
 
@@ -113,6 +117,7 @@ export function SmartBulkImport() {
 function ImportWorkspace({ userId }: { userId: string }) {
   const { songs, storageStats, addSongs, refreshLibrary, createPlaylist, addSongsToPlaylistBatch } = useLibrary();
   const { uploadPrefill, setUploadPrefill } = useNavigation();
+  const { refreshTrending } = useTrending();
   const queueKey = 'sadify-smart-import-v1:' + userId;
   const [initial] = useState(() => readQueue(queueKey));
   const [rows, setRows] = useState(initial.rows);
@@ -138,6 +143,11 @@ function ImportWorkspace({ userId }: { userId: string }) {
   const batchLanguage = batchLanguageChoice === 'Mixed' ? '' : batchLanguageChoice;
   const batchMood = batchMoodChoice === 'Mixed' ? '' : batchMoodChoice;
   const [includeExisting, setIncludeExisting] = useState(() => initial.includeExisting ?? Boolean(initial.playlistId));
+  const [markTrending, setMarkTrending] = useState(false);
+  const [trendingDurationMode, setTrendingDurationMode] = useState<'preset' | 'custom'>('preset');
+  const [trendingDays, setTrendingDays] = useState(3);
+  const [trendingCustomDays, setTrendingCustomDays] = useState('5');
+  const [trendingMessage, setTrendingMessage] = useState('');
   const [sharedPlaylists, setSharedPlaylists] = useState<SharedPlaylist[]>([]);
   const [sharedLoadFailed, setSharedLoadFailed] = useState(false);
   const playlistSync = useRef({
@@ -773,19 +783,76 @@ function ImportWorkspace({ userId }: { userId: string }) {
         persist(current.current);
       }
       await loadCapacity().catch(() => undefined);
+      let trendingAddedCount = 0;
+      let trendingErrorNote = '';
+      if (navigator.onLine && !abort.signal.aborted) {
+        const parsedBatchDays = trendingDurationMode === 'custom' ? Number(trendingCustomDays) : trendingDays;
+        const batchDurationDays =
+          Number.isFinite(parsedBatchDays) && parsedBatchDays > 0 && parsedBatchDays <= 365 ? parsedBatchDays : 3;
+
+        const targetBySongId = new Map<string, number>();
+        for (const item of saved) {
+          const override = item.row.trendingOverride ?? 'inherit';
+          const enabled = override === 'yes' || (override === 'inherit' && markTrending);
+          if (enabled) {
+            const d = item.row.trendingDurationDays;
+            targetBySongId.set(item.song.id, Number.isFinite(d) && d! > 0 && d! <= 365 ? d! : batchDurationDays);
+          }
+        }
+        if (includeExisting) {
+          for (const row of current.current) {
+            if (row.status === 'Duplicate Skipped' && row.catalogueDuplicate && row.catalogueId && row.selected) {
+              const override = row.trendingOverride ?? 'inherit';
+              const enabled = override === 'yes' || (override === 'inherit' && markTrending);
+              if (enabled && !targetBySongId.has(row.catalogueId)) {
+                const d = row.trendingDurationDays;
+                targetBySongId.set(row.catalogueId, Number.isFinite(d) && d! > 0 && d! <= 365 ? d! : batchDurationDays);
+              }
+            }
+          }
+        }
+
+        if (targetBySongId.size > 0) {
+          const byDuration = new Map<number, string[]>();
+          for (const [songId, days] of targetBySongId.entries()) {
+            const list = byDuration.get(days) ?? [];
+            list.push(songId);
+            byDuration.set(days, list);
+          }
+          try {
+            for (const [days, ids] of byDuration.entries()) {
+              await upsertTrendingSongs({
+                songIds: ids,
+                durationDays: days,
+                announcementMessage: trendingMessage.trim(),
+              });
+            }
+            await refreshTrending();
+            trendingAddedCount = targetBySongId.size;
+          } catch (trendErr) {
+            trendingErrorNote = ' Trending update failed: ' + (trendErr instanceof Error ? trendErr.message : 'try again in Admin Trending.');
+          }
+        }
+      }
+      const trendingNote = trendingAddedCount > 0
+        ? ` Marked ${trendingAddedCount} as Trending.`
+        : trendingErrorNote;
       const summary = summarizeImportProgress(current.current);
-      if (summary.allAlreadyExist && !playlistId) {
-        setNotice('');
+      if (summary.allAlreadyExist && !playlistId && !trendingAddedCount) {
+        setNotice(trendingErrorNote.trim());
       } else if (saved.length) {
         setNotice(
           'Saved ' + saved.length + ' of ' + attempted + ' attempted tracks. ' +
           (eligible.length - fit.length > 0 ? (eligible.length - fit.length) + ' did not fit this run. ' : '') +
-          (playlistId ? `${addedNowCount} added to playlist${skippedExistingMembershipCount ? `, ${skippedExistingMembershipCount} already present` : ''}.` : '')
+          (playlistId ? `${addedNowCount} added to playlist${skippedExistingMembershipCount ? `, ${skippedExistingMembershipCount} already present` : ''}.` : '') +
+          trendingNote
         );
       } else if (playlistId && (addedNowCount > 0 || skippedExistingMembershipCount > 0)) {
-        setNotice(`Playlist updated: ${addedNowCount} existing catalogue songs added${skippedExistingMembershipCount ? `, ${skippedExistingMembershipCount} already present` : ''}. No duplicate audio uploaded.`);
+        setNotice(`Playlist updated: ${addedNowCount} existing catalogue songs added${skippedExistingMembershipCount ? `, ${skippedExistingMembershipCount} already present` : ''}. No duplicate audio uploaded.${trendingNote}`);
+      } else if (trendingAddedCount > 0) {
+        setNotice(`Marked ${trendingAddedCount} existing catalogue songs as Trending.${trendingErrorNote}`);
       } else {
-        setNotice('No songs were saved in this run. Check the queue for details.');
+        setNotice('No songs were saved in this run. Check the queue for details.' + trendingErrorNote);
       }
     } catch (error) {
       setNotice((saved.length ? 'Saved ' + saved.length + ' tracks. ' : '') + (error instanceof Error ? safeImportReason(error.message) : 'Import failed.'));
@@ -821,9 +888,10 @@ function ImportWorkspace({ userId }: { userId: string }) {
   }, [rows, search, filter, sort]);
 
   const filteredExistingPlaylists = useMemo(() => {
+    const manualPlaylists = sharedPlaylists.filter((item) => !isCanonicalTrendingPlaylist(item));
     const q = playlistSearchQuery.trim().toLowerCase();
-    if (!q) return sharedPlaylists;
-    return sharedPlaylists.filter((item) =>
+    if (!q) return manualPlaylists;
+    return manualPlaylists.filter((item) =>
       [item.name, item.language, item.category, item.description].some((field) => field.toLowerCase().includes(q))
     );
   }, [sharedPlaylists, playlistSearchQuery]);
@@ -1150,6 +1218,105 @@ function ImportWorkspace({ userId }: { userId: string }) {
         )}
       </fieldset>
 
+      {/* 4. Trending Option (Explicit Yes/No, defaults to No, 3 days default when Yes) */}
+      <fieldset disabled={running || Boolean(scanning)} aria-label="Trending promotion option" className="min-w-0 space-y-2.5 rounded-2xl border border-white/10 bg-bg-primary p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-text-primary">
+            <Flame className="h-4 w-4 text-accent-primary" />
+            <span>4. Mark Uploaded Songs as Trending</span>
+          </div>
+          <div className="inline-flex rounded-xl border border-white/10 bg-bg-elevated p-0.5" role="group" aria-label="Mark as trending Yes or No">
+            <button
+              type="button"
+              aria-pressed={!markTrending}
+              onClick={() => setMarkTrending(false)}
+              className={`min-h-[32px] rounded-lg px-3 text-xs font-semibold transition-colors ${
+                !markTrending
+                  ? 'bg-accent-primary text-bg-primary'
+                  : 'text-text-muted hover:text-text-primary'
+              }`}
+            >
+              No (Default)
+            </button>
+            <button
+              type="button"
+              aria-pressed={markTrending}
+              onClick={() => {
+                setMarkTrending(true);
+                if (!trendingDays) setTrendingDays(3);
+              }}
+              className={`min-h-[32px] rounded-lg px-3 text-xs font-semibold transition-colors ${
+                markTrending
+                  ? 'bg-accent-primary text-bg-primary'
+                  : 'text-text-muted hover:text-text-primary'
+              }`}
+            >
+              Yes
+            </button>
+          </div>
+        </div>
+        <p className="text-xs text-text-muted">
+          Defaults to No for both single-song and bulk uploads. When Yes is selected, each song gets its own independent expiry timer (3 days default) and can also be customized per track via Edit.
+        </p>
+        {markTrending && (
+          <div className="space-y-2.5 pt-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[1, 3, 7, 15].map((days) => {
+                const active = trendingDurationMode === 'preset' && trendingDays === days;
+                return (
+                  <button
+                    key={days}
+                    type="button"
+                    onClick={() => {
+                      setTrendingDurationMode('preset');
+                      setTrendingDays(days);
+                    }}
+                    className={`min-h-[34px] rounded-xl border px-3 text-xs font-semibold ${
+                      active
+                        ? 'border-accent-primary bg-accent-primary text-bg-primary'
+                        : 'border-white/10 bg-bg-elevated text-text-primary'
+                    }`}
+                  >
+                    {days} {days === 1 ? 'Day' : 'Days'}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setTrendingDurationMode('custom')}
+                className={`min-h-[34px] rounded-xl border px-3 text-xs font-semibold ${
+                  trendingDurationMode === 'custom'
+                    ? 'border-accent-primary bg-accent-primary text-bg-primary'
+                    : 'border-white/10 bg-bg-elevated text-text-primary'
+                }`}
+              >
+                Custom
+              </button>
+              {trendingDurationMode === 'custom' && (
+                <input
+                  type="number"
+                  min="0.1"
+                  max="365"
+                  step="0.5"
+                  value={trendingCustomDays}
+                  onChange={(e) => setTrendingCustomDays(e.target.value)}
+                  aria-label="Custom trending duration in days"
+                  className="min-h-[34px] w-24 rounded-xl border border-white/10 bg-bg-elevated px-2.5 text-xs text-text-primary"
+                />
+              )}
+            </div>
+            <input
+              type="text"
+              maxLength={500}
+              value={trendingMessage}
+              onChange={(e) => setTrendingMessage(e.target.value)}
+              placeholder="Optional trending announcement message..."
+              className="min-h-[38px] w-full rounded-xl border border-white/10 bg-bg-elevated px-3 text-xs text-text-primary placeholder:text-text-muted"
+            />
+          </div>
+        )}
+      </fieldset>
+
       {uploadPrefill && <p>Prefill: {uploadPrefill.songTitle} <button className={controls} onClick={() => setUploadPrefill(null)}>Clear</button></p>}
 
       <div onDragOver={(e) => e.preventDefault()} onDrop={drop} className="space-y-3 rounded-2xl border border-dashed border-emerald-500/40 p-4">
@@ -1303,7 +1470,32 @@ function ImportWorkspace({ userId }: { userId: string }) {
             <label className="grid gap-1">Mood / Category <select className={controls} value={rowMood(editRow)} onChange={(e) => patch(editRow.id, { importMetadata: withMood(editRow, asSongMood(e.target.value) ?? 'General'), moodOverride: true })}>
               {SONG_MOODS.map((mood) => <option key={mood} value={mood}>{categoryLabel(mood)}</option>)}
             </select></label>
-            <button type="button" className={controls} onClick={() => patch(editRow.id, { language: batchLanguage || editRow.detectedLanguage || asUploadLanguage(editRow.language) || 'Unknown', languageOverride: false, importMetadata: withMood(editRow, batchMood || editRow.detectedMood || rowMood(editRow)), moodOverride: false })}>Use batch defaults</button>
+            <label className="grid gap-1">Trending (Per Song) <select className={controls} value={editRow.trendingOverride ?? 'inherit'} onChange={(e) => {
+              const nextOverride = e.target.value as 'inherit' | 'yes' | 'no';
+              patch(editRow.id, {
+                trendingOverride: nextOverride,
+                ...(nextOverride === 'yes' && !editRow.trendingDurationDays ? { trendingDurationDays: 3 } : {}),
+              });
+            }}>
+              <option value="inherit">Use upload default ({markTrending ? `Yes · ${trendingDurationMode === 'custom' ? trendingCustomDays : trendingDays}d` : 'No'})</option>
+              <option value="yes">Yes — Mark Trending</option>
+              <option value="no">No — Do not trend</option>
+            </select></label>
+            {(editRow.trendingOverride === 'yes' || ((editRow.trendingOverride ?? 'inherit') === 'inherit' && markTrending)) && (
+              <label className="grid gap-1">Song Trending Duration (days) <input
+                className={controls}
+                type="number"
+                min={0.1}
+                max={365}
+                step={0.5}
+                value={editRow.trendingDurationDays ?? (trendingDurationMode === 'custom' ? Number(trendingCustomDays) || 3 : trendingDays)}
+                onChange={(e) => {
+                  const val = e.target.valueAsNumber;
+                  patch(editRow.id, { trendingDurationDays: Number.isFinite(val) && val > 0 ? val : 3 });
+                }}
+              /></label>
+            )}
+            <button type="button" className={controls} onClick={() => patch(editRow.id, { language: batchLanguage || editRow.detectedLanguage || asUploadLanguage(editRow.language) || 'Unknown', languageOverride: false, importMetadata: withMood(editRow, batchMood || editRow.detectedMood || rowMood(editRow)), moodOverride: false, trendingOverride: 'inherit', trendingDurationDays: undefined })}>Use batch defaults</button>
             <details className="min-w-0 sm:col-span-2"><summary className="cursor-pointer text-sm text-text-muted">Advanced Settings</summary>
               <div className="mt-3 grid min-w-0 gap-2 [&_input]:max-w-full">
                 <p className="text-sm text-text-muted">Embedded genre: {editRow.genre || 'Unavailable'} · {formatDuration(editRow.durationSeconds)}</p>

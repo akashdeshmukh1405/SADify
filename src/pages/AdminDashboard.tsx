@@ -1,4 +1,6 @@
 import { ReleaseManagement } from '../components/admin/ReleaseManagement';
+import { AdminTrendingSection } from '../components/admin/AdminTrendingSection';
+import { ThemeSettingsSection } from '../components/themes/ThemeSettingsSection';
 import { canDeleteCatalogue, type CatalogueDeletionFailure, type CatalogueDeletionItem } from '../lib/catalogueDeletion';
 import { SharedPlaylists } from '../components/playlists/SharedPlaylists';
 import { AutoOrganizeLibrary } from '../components/admin/AutoOrganizeLibrary';
@@ -552,6 +554,8 @@ export function AdminDashboard() {
 
       {/* Live Storage Meter */}
       <StorageMeter stats={storageStats} />
+      <ThemeSettingsSection mode="admin" />
+      <AdminTrendingSection />
       <ReleaseManagement />
       <AutoOrganizeLibrary />
       <details className="space-y-3 rounded-2xl border border-white/10 p-3"><summary className="cursor-pointer font-semibold">Shared playlist management</summary><SharedPlaylists manage /></details>

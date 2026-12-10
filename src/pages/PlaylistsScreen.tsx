@@ -1,5 +1,5 @@
 import { getSongLanguage, getSongMood, SONG_MOODS, UPLOAD_LANGUAGES, songSearchText } from '../lib/songClassification';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -27,6 +27,7 @@ import { useLibrary } from '../context/LibraryContext';
 import { useNavigation } from '../context/NavigationContext';
 import { usePlayer } from '../context/PlayerContext';
 import { formatDuration } from '../lib/format';
+import { CANONICAL_TRENDING_PLAYLIST_ID } from '../lib/trending';
 import {
   type Playlist,
   type Song,
@@ -130,9 +131,18 @@ export function PlaylistsScreen() {
   const { isDownloaded, downloadPlaylist } = useDownloads();
   const { playSong } = usePlayer();
 
-  const [shared, setShared] = useState(false);
   const { initialPlaylistId } = useNavigation();
+  const [shared, setShared] = useState(() => initialPlaylistId === CANONICAL_TRENDING_PLAYLIST_ID);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(initialPlaylistId);
+
+  useEffect(() => {
+    if (initialPlaylistId === CANONICAL_TRENDING_PLAYLIST_ID) {
+      setShared(true);
+    } else if (initialPlaylistId && playlists.some((p) => p.id === initialPlaylistId)) {
+      setShared(false);
+      setSelectedPlaylistId(initialPlaylistId);
+    }
+  }, [initialPlaylistId, playlists]);
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showRenameModal, setShowRenameModal] = useState<Playlist | null>(null);
@@ -406,7 +416,7 @@ export function PlaylistsScreen() {
         <button className="min-h-[44px] rounded-xl bg-bg-surface px-3 aria-pressed:text-accent-primary" aria-pressed={!shared} onClick={() => setShared(false)}>My Playlists</button>
         <button className="min-h-[44px] rounded-xl bg-bg-surface px-3 aria-pressed:text-accent-primary" aria-pressed={shared} onClick={() => setShared(true)}>SADify Playlists</button>
       </div>
-      {shared ? <SharedPlaylists /> : activePlaylist ? (
+      {shared ? <SharedPlaylists initialSelectedId={initialPlaylistId === CANONICAL_TRENDING_PLAYLIST_ID ? initialPlaylistId : null} /> : activePlaylist ? (
         <div>
           <button
             type="button"

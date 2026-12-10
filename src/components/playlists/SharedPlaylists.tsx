@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Disc3, Music2, Sparkles } from 'lucide-react';
+import { Disc3, Flame, Music2, Sparkles } from 'lucide-react';
 import { ArtworkTile } from '../common/ArtworkTile';
 import { SongRow } from '../common/SongRow';
 import { useAuth } from '../../context/AuthContext';
@@ -10,7 +10,7 @@ import { compressCoverImage } from '../../lib/audioMetadata';
 import { formatDuration } from '../../lib/format';
 import { getSongLanguage, getSongMood, matchesSongClassification, SONG_MOODS, songSearchText, UPLOAD_LANGUAGES } from '../../lib/songClassification';
 import { deleteCatalogueMedia, uploadSharedPlaylistCover } from '../../lib/storageService';
-import { deleteSharedPlaylist, filterSharedPlaylists, listSharedPlaylists, resolveSharedCoverSong, saveSharedPlaylist, sharedCategories, sharedLanguages, sharedPlaylistSongs, writeSharedTracks, type SharedPlaylist, type SharedPlaylistDetails } from '../../lib/sharedPlaylists';
+import { deleteSharedPlaylist, filterSharedPlaylists, isCanonicalTrendingPlaylist, listSharedPlaylists, resolveSharedCoverSong, saveSharedPlaylist, sharedCategories, sharedLanguages, sharedPlaylistSongs, writeSharedTracks, type SharedPlaylist, type SharedPlaylistDetails } from '../../lib/sharedPlaylists';
 import type { Song } from '../../types';
 
 const control = 'min-h-[44px] min-w-0 max-w-full rounded-xl border border-white/10 bg-bg-primary px-3 text-sm text-text-primary disabled:opacity-40';
@@ -47,14 +47,14 @@ function Classification({ value, onChange, field, filter = false }: {
   );
 }
 
-export function SharedPlaylists({ manage = false, search }: { manage?: boolean; search?: string }) {
+export function SharedPlaylists({ manage = false, search, initialSelectedId }: { manage?: boolean; search?: string; initialSelectedId?: string | null }) {
   const { user, isAdmin, isOfflineSession } = useAuth();
   const { songs } = useLibrary();
   const [rows, setRows] = useState<SharedPlaylist[]>([]);
   const [query, setQuery] = useState('');
   const [language, setLanguage] = useState('');
   const [category, setCategory] = useState('');
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialSelectedId ?? null);
   const [editing, setEditing] = useState<SharedPlaylist | 'new' | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -65,15 +65,22 @@ export function SharedPlaylists({ manage = false, search }: { manage?: boolean; 
     let active = true;
     if (!user?.id || isOfflineSession) { setRows([]); setLoading(false); return; }
     setRows([]);
-    setSelected(null);
+    setSelected(initialSelectedId ?? null);
     setEditing(null);
     setLoading(true);
     listSharedPlaylists().then(
-      (items) => { if (active) { setRows(items); setError(''); } },
+      (items) => {
+        if (!active) return;
+        setRows(items);
+        if (initialSelectedId && items.some((row) => row.id === initialSelectedId)) {
+          setSelected(initialSelectedId);
+        }
+        setError('');
+      },
       (err) => { if (active) setError(message(err)); },
     ).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [user?.id, isOfflineSession]);
+  }, [user?.id, isOfflineSession, initialSelectedId]);
 
   const current = rows.find((row) => row.id === selected);
   const matching = filterSharedPlaylists(rows, search ?? query, language, category);
@@ -147,7 +154,15 @@ export function SharedPlaylists({ manage = false, search }: { manage?: boolean; 
               <button className="flex w-full min-w-0 items-center gap-3 text-left" onClick={() => canManage ? setEditing(row) : setSelected(row.id)}>
                 <ArtworkTile song={cover} size="md" className="shrink-0" />
                 <div className="min-w-0 flex-1 space-y-1">
-                  <strong className="block truncate text-sm font-bold text-text-primary">{row.name}</strong>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <strong className="truncate text-sm font-bold text-text-primary">{row.name}</strong>
+                    {isCanonicalTrendingPlaylist(row) && (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent-primary/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent-primary">
+                        <Flame className="h-3 w-3" />
+                        Auto Trending
+                      </span>
+                    )}
+                  </div>
                   {row.description && <p className="line-clamp-1 text-xs text-text-muted">{row.description}</p>}
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-text-muted">
                     <span className="rounded-full bg-accent-primary/15 px-2 py-0.5 font-semibold text-accent-primary">{row.language}</span>
@@ -179,6 +194,7 @@ export function SharedPlaylists({ manage = false, search }: { manage?: boolean; 
 }
 
 function SharedEditor({ playlist, songs, close, done }: { playlist: SharedPlaylist | null; songs: Song[]; close: () => void; done: () => Promise<void> }) {
+  const isSystemTrending = isCanonicalTrendingPlaylist(playlist);
   const [id] = useState(() => playlist?.id ?? crypto.randomUUID());
   const [values, setValues] = useState<SharedPlaylistDetails>(() => playlist ? {
     name: playlist.name,
@@ -225,9 +241,14 @@ function SharedEditor({ playlist, songs, close, done }: { playlist: SharedPlayli
   return (
     <fieldset disabled={busy} className="min-w-0 space-y-3 rounded-2xl border border-emerald-500/30 bg-bg-elevated p-3.5">
       <legend className="px-2 text-sm font-bold text-accent-primary">{playlist ? 'Edit shared playlist' : 'New shared playlist'}</legend>
+      {isSystemTrending && (
+        <p className="rounded-xl border border-accent-primary/30 bg-accent-primary/10 px-3 py-2 text-xs text-text-primary">
+          SADify Trending tracks update automatically based on active trending songs in Admin → Trending Songs. You can customize its description or cover here.
+        </p>
+      )}
       <label className="grid gap-1 text-sm">
         <span>Name</span>
-        <input className={control} value={values.name} maxLength={120} onChange={(e) => edit({ name: e.target.value })} />
+        <input className={control} value={values.name} disabled={isSystemTrending} maxLength={120} onChange={(e) => edit({ name: e.target.value })} />
       </label>
       <label className="grid gap-1 text-sm">
         <span>Description</span>
@@ -288,6 +309,7 @@ function SharedEditor({ playlist, songs, close, done }: { playlist: SharedPlayli
         </label>
       </div>
 
+      {!isSystemTrending && (<>
       <details open={tracks.length > 0}>
         <summary className="cursor-pointer text-sm font-semibold">Manage tracks ({tracks.length})</summary>
         <ul className="mt-2 max-h-64 space-y-1 overflow-y-auto">
@@ -372,6 +394,7 @@ function SharedEditor({ playlist, songs, close, done }: { playlist: SharedPlayli
           </div>
         </div>
       </details>
+      </>)}
 
       {error && <p role="alert" className="text-rose-300">{error}</p>}
 
@@ -408,7 +431,9 @@ function SharedEditor({ playlist, songs, close, done }: { playlist: SharedPlayli
                 await saveSharedPlaylist(id, nextValues, true);
                 await writeSharedTracks(id, tracks);
               } else {
-                if (tracks.join() !== playlist.song_ids.join()) await writeSharedTracks(id, tracks, playlist.revision);
+                if (!isSystemTrending && tracks.join() !== playlist.song_ids.join()) {
+                  await writeSharedTracks(id, tracks, playlist.revision);
+                }
                 await saveSharedPlaylist(id, nextValues, false);
               }
             } catch (saveErr) {
@@ -423,7 +448,7 @@ function SharedEditor({ playlist, songs, close, done }: { playlist: SharedPlayli
           Save shared playlist
         </button>
         <button type="button" className={control} onClick={close}>Cancel</button>
-        {playlist && (
+        {playlist && !isSystemTrending && (
           <button
             type="button"
             className={control + ' text-rose-300'}

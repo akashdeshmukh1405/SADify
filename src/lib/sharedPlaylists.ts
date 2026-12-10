@@ -14,8 +14,16 @@ export type SharedPlaylist = {
   cover_r2_key?: string | null;
   cover_size_bytes?: number;
   revision: number;
+  is_system?: boolean;
+  system_key?: string | null;
   song_ids: string[];
 };
+
+export function isCanonicalTrendingPlaylist(
+  playlist: Pick<SharedPlaylist, 'system_key' | 'is_system'> | null | undefined
+): boolean {
+  return Boolean(playlist && (playlist.system_key === 'sadify_trending' || playlist.is_system));
+}
 export type SharedPlaylistDetails = Pick<SharedPlaylist, 'name' | 'description' | 'language' | 'category' | 'cover_song_id'> & {
   cover_r2_key?: string | null;
   cover_size_bytes?: number;
