@@ -6,7 +6,7 @@ Because `v1.0.6+` and `v1.0.7` include the corrected `SadifyUpdatesPlugin.java` 
 
 ### Build & Sign Steps
 1. **Bump version in `D:\Sadify\android\app\build.gradle`:**
-   - Increment `versionCode` by at least `+1` (must exceed the highest published `version_code`, currently `8`).
+   - Increment `versionCode` by at least `+1` (must exceed the highest published `version_code`, `8` for live `v1.0.7`).
    - Increment `versionName` (`"1.0.8"`, etc., format `X.Y.Z`).
 2. **Run verification & build:**
    ```powershell

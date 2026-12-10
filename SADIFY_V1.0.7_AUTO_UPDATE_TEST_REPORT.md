@@ -5,7 +5,7 @@
 **Release:** `v1.0.7` (`versionCode: 8`, `minSdk: 26`)  
 **APK Path:** `D:\Sadify\SADify-v1.0.7.apk` (`3,359,710` bytes)  
 **Proof Path:** `D:\Sadify\SADify-v1.0.7.release-proof.json`  
-**Production Draft ID:** `35bfeba0-19b0-4955-a5ad-a6dad2442ac2` (`status = 'draft'`, `mandatory = false`, `preview_user_id = 'ac3f5d59-4870-41b9-b15e-87222e198f47'`)
+**Production Release ID:** `35bfeba0-19b0-4955-a5ad-a6dad2442ac2` (`status = 'published'`, `published_at = '2026-12-10 07:57:45.711202+00'`, `mandatory = false`, `preview_user_id = NULL`)
 
 ---
 
@@ -22,15 +22,17 @@
 
 ---
 
-## 2. Private Release Isolation Verification (`evqpgfsuzwmdkfkgjzhp`, `PASS`)
+## 2. Private Isolation Before Publication & Live Post-Publication Verification (`evqpgfsuzwmdkfkgjzhp`, `PASS`)
 
-Live production query confirmed:
+Pre-publication query confirmed:
 - `Akash Deshmukh` (`admin`, `approved`, `is_active = true`): **`sees_v107_draft_from_v106 = true`**, **`sees_v107_when_already_on_v107 = false`**
-- `Vedant Deshmukh` (`user`): **`false`**
-- `Prasanna` (`user`): **`false`**
-- `Aniket` (`user`): **`false`**
-- `Sanika Janjalkar` (`user`): **`false`**
-- `v1.0.7` remains `status = 'draft'`, `mandatory = false`, and `v1.0.6` draft (`269c6561-bf8c-4d0e-8df6-6949e030ac63`) + `v1.0.5` draft (`bb799212-9ba1-4bc5-b61a-72bdae0a6340`) remain untouched.
+- `Vedant Deshmukh`, `Prasanna`, `Aniket`, `Sanika Janjalkar`: **`false`**
+
+Post-publication live query confirmed (`status = 'published'`):
+- `published_at = '2026-12-10 07:57:45.711202+00'`, `preview_user_id = null`, `mandatory = false`, `apk_size = 3359710`, `sha256 = 'fab5a23aa9f325859db3a8d3452da86669ceb2b0da0b7e0df0007114202b553f'`.
+- All 5 approved active users (`Akash Deshmukh`, `Vedant Deshmukh`, `Prasanna`, `Aniket`, `Sanika Janjalkar`) resolve `web_latest_version = '1.0.7'`, `v106_gets_v107 = true`, and `v107_gets_popup = false`.
+- `sadify_release_read` RLS and `is_active_user()` strictly require `status = 'approved' AND is_active = TRUE AND must_change_password = FALSE` (`authenticated` only; unauthenticated requests to `app-releases` return HTTP `401`).
+- `v1.0.6` draft (`269c6561-bf8c-4d0e-8df6-6949e030ac63`) and `v1.0.5` draft (`bb799212-9ba1-4bc5-b61a-72bdae0a6340`) remain preserved untouched.
 - Production device telemetry in `public.app_installed_versions` confirmed **`Akash Deshmukh`** updated and checked in as **`1.0.7` (`versionCode: 8`)** at `2026-12-10 07:49:01.288+00`.
 
 ---
@@ -76,8 +78,7 @@ Confirmed on physical Android phone running corrected `v1.0.6` (`versionCode: 7`
 
 ---
 
-## 6. Pending Global Publication Approval
+## 6. Global Publication Status (`COMPLETED`)
 
-- `v1.0.7` (`35bfeba0-19b0-4955-a5ad-a6dad2442ac2`) is staged as a **`draft`** with `mandatory = false`, awaiting explicit Admin approval to click **Publish** (keep **Require this update while online** unchecked) in `https://sadify.vercel.app/` -> **Admin -> App Updates**.
-- Publishing automatically sets `status = 'published'`, `published_at = now()`, `mandatory = false`, and clears `preview_user_id = NULL` (`sadify_release_transition`).
-- Keep `v1.0.6` (`269c6561...`) draft intact until `v1.0.7` global publication and availability are verified cleanly; obsolete drafts may be cleaned up afterwards via **Clean up APK**.
+- `v1.0.7` (`35bfeba0-19b0-4955-a5ad-a6dad2442ac2`) is **globally published** (`status = 'published'`, `published_at = '2026-12-10 07:57:45.711202+00'`, `mandatory = false`, `preview_user_id = NULL`).
+- Superseded `v1.0.6` (`269c6561...`) and `v1.0.5` (`bb799212...`) drafts remain intact; if you choose to reclaim ~6.7 MB later, click **Clean up APK** on those unpublished drafts.

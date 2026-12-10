@@ -31,7 +31,7 @@
   - `.gitignore` excludes `.env`, `*.apk`, `*.p12`, `*.release-proof.json`, and backup files (`git ls-files *.apk *.p12 *.release-proof.json .env` returned empty).
   - R2 bucket remains strictly private; zero secret keys or `service_role` tokens appear in frontend code or `git diff`.
   - Release trust enforced via pinned RSA-3072 public key (`releaseTrust.ts`) + SHA-256 verification on upload (`app-releases`) and again natively on-device (`SadifyUpdatesPlugin.java`).
-  - Controlled private draft isolation verified in live SQL: `v1.0.7` (`35bfeba0-19b0-4955-a5ad-a6dad2442ac2`) is readable only by `Akash Deshmukh` while `status = 'draft'`.
+  - Private draft isolation before publish (`Akash Deshmukh` = `true`, others = `false`) and post-publication state (`status = 'published'`, `published_at = '2026-12-10 07:57:45.711202+00'`, `preview_user_id = NULL`, `mandatory = false`) verified in live SQL; `sadify_release_read` + `is_active_user()` restrict access to `status = 'approved' AND is_active = TRUE AND must_change_password = FALSE` (`anon` rejected with HTTP `401`).
 
 ---
 
@@ -69,4 +69,4 @@
 
 - **Physical multi-user / iOS / `Later`-`Cancel`-`Retry` matrix:** Single physical Android device (`Akash Deshmukh`) verified `v1.0.6 -> v1.0.7` automatic update and full audio/theme/trending features. Multi-user concurrent device testing and `v1.0.7` manual interrupted-download cancellation on device were not separately re-run on hardware during this final pass (`Later`/`Cancel`/`Retry` and `v1.0.7` eligibility isolation are covered by unit/mocked/SQL checks).
 - **Existing `v1.0.0–v1.0.5` APK users:** Require a one-time in-place install from `https://sadify.vercel.app/` (**Download Android APK**) over their existing app without uninstalling.
-- **Current Rollout Status:** **READY FOR FINAL PUBLICATION** — `v1.0.7` (`35bfeba0-19b0-4955-a5ad-a6dad2442ac2`) is currently a private **`draft`** (`mandatory = false`) awaiting explicit admin **Publish** approval.
+- **Current Rollout Status:** **PUBLISHED GLOBALLY & PRODUCTION VERIFIED** — `v1.0.7` (`35bfeba0-19b0-4955-a5ad-a6dad2442ac2`, `versionCode: 8`) is live (`status = 'published'`, `published_at = '2026-12-10 07:57:45.711202+00'`, `preview_user_id = NULL`, `mandatory = false`). All 5 approved active users can download via authenticated web/in-app routes; devices already on `v1.0.7` receive no repeated update prompt.
